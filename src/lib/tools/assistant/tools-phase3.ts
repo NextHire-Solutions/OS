@@ -99,6 +99,7 @@ export async function infrastructureHealthTool() {
   let capacity = 0;
   let counted = 0;
   let truncated = false;
+  let unreadable: string | null = null;
   for (let page = 0; page < 12; page++) {
     const from = page * 1000;
     const { data, error } = await an
@@ -109,7 +110,8 @@ export async function infrastructureHealthTool() {
       .eq("status", "Connected")
       .order("id", { ascending: true })
       .range(from, from + 999);
-    if (error) break;
+    // A failed page leaves the sum unknown, never a smaller capacity passed off as the fleet's (30 Nov audit).
+    if (error) { unreadable = describeDbError(error); break; }
     const rows = (data ?? []) as Array<{ daily_limit: number | null }>;
     for (const r of rows) capacity += r.daily_limit ?? 0;
     counted += rows.length;
@@ -120,7 +122,9 @@ export async function infrastructureHealthTool() {
   return {
     emailBison: { total: ebTotal, byStatus: emailBison },
     ...(ANALYTICS_INSTANTLY_ON ? { instantly: { total: instantlyTotal, byStatusCode: instantlyByStatus } } : {}),
-    dailySendCapacity: { emails: capacity, fromConnectedInboxes: counted, ...(truncated ? { truncated: true } : {}) },
+    dailySendCapacity: unreadable
+      ? { emails: null, fromConnectedInboxes: null, error: `Campaign Analytics could not be read: ${unreadable}` }
+      : { emails: capacity, fromConnectedInboxes: counted, ...(truncated ? { truncated: true } : {}) },
     note:
       "Capacity is the sum of the daily limits on CONNECTED EmailBison inboxes — what the fleet could " +
       "send in a day, not what it did send. Disconnected and failed inboxes contribute nothing. " +

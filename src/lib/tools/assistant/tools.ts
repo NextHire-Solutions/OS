@@ -297,16 +297,19 @@ async function campaignsFor(client: ResolvedClient): Promise<ClientOverview["cam
       instantlyRead(() => an.from("instantly_campaign_clients").select("campaign_id")
         .eq("client_id", client.analyticsClientId).eq("excluded", false)),
     ]);
+    // A read that failed is unknown (null), never 0 campaigns or 0 sent (30 Nov audit).
+    if (eb.error || inst.error) return empty;
     const ids = [
       ...((eb.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
       ...((inst.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
     ];
     if (!ids.length) return { total: 0, active: 0, emailsSent: 0, replies: 0, replyRate: null };
 
-    const { data: rows } = await an
+    const { data: rows, error } = await an
       .from("campaigns_unified")
       .select("id, status, lifetime_emails_sent, lifetime_unique_replies")
       .in("id", ids);
+    if (error) return empty;
 
     const list = (rows ?? []) as Array<{
       status: string | null;

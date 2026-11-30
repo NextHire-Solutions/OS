@@ -99,14 +99,20 @@ export async function campaignCopyTool(clientQuery: string, options: { includeVa
       .limit(40);
     if (!options.includeVariants) q = q.eq("is_variant", false);
     const { data, error } = await q;
-    if (error) return [];
+    // Unreadable is said, never "no sequence steps" (30 Nov audit).
+    if (error) throw new Error(`Campaign Analytics could not be read: ${describeDbError(error)}`);
     return (data ?? []) as Array<Record<string, unknown>>;
   };
 
-  const [ebSteps, instSteps] = await Promise.all([
-    readSteps("sequence_steps", ids.emailBison),
-    readSteps("instantly_sequence_steps", ids.instantly),
-  ]);
+  let ebSteps: Array<Record<string, unknown>>, instSteps: Array<Record<string, unknown>>;
+  try {
+    [ebSteps, instSteps] = await Promise.all([
+      readSteps("sequence_steps", ids.emailBison),
+      readSteps("instantly_sequence_steps", ids.instantly),
+    ]);
+  } catch (e) {
+    return { client: match.name, error: e instanceof Error ? e.message : String(e) };
+  }
 
   const steps = [
     ...ebSteps.map((s) => ({ platform: "emailbison" as const, row: s })),
@@ -318,12 +324,14 @@ export async function clientCommercialsTool(clientQuery: string) {
     return { client: match.name, notLinked: "client_health", note: "Not tracked in Client Health, so its plan and billing are unavailable." };
   }
 
-  const { data } = await db
+  const { data, error } = await db
     .clientHealth()
     .from("clients")
     .select("plan, campaign_size, billing_interval, billing_interval_days, billing_anchor_date, start_date, weekly_target, monthly_target, client_paused, time_zone")
     .eq("id", match.clientHealthId)
     .maybeSingle();
+  // Unreadable is said, never "no record" (30 Nov audit).
+  if (error) return { client: match.name, error: `Client Health could not be read: ${describeDbError(error)}` };
   if (!data) return { client: match.name, note: "No Client Health record found." };
 
   const r = data as Record<string, unknown>;
