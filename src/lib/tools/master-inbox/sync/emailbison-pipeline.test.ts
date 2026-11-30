@@ -114,3 +114,14 @@ test("with the sender list unreadable (429), a stored outbound email is never re
   await settle(() => agentCalls.length > 0);
   assert.ok(senderPageCalls.length > before, "walked again");
 });
+
+test("the lead's From display name is stored (webhook and conversation backfill)", async () => {
+  seed();
+  const OLDER = { id: 2552250, from_email_address: LEAD.email, from_name: " Jeff H. ", text_body: "Who is this?", to: [{ address: "inbox3@outreach.test" }], date_received: "2026-10-28T10:00:00.000Z" };
+  conversation = { older_messages: [OLDER, INTRO], current_reply: REPLY, newer_messages: [] };
+  await handleEmailBisonEvent(envelope(REPLY));
+  await settle(() => agentCalls.length > 0);
+  assert.equal(msg(`eb:reply:${REPLY.id}`)!.sender_name, "Jeffrey Holland");
+  assert.equal(msg(`eb:reply:${OLDER.id}`)!.sender_name, "Jeff H.");
+  assert.equal(msg(`eb:reply:${INTRO.id}`)!.sender_name, undefined, "never on our own email");
+});

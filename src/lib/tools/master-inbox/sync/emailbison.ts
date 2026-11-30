@@ -236,6 +236,8 @@ interface MessageUpsertInput {
   direction: "inbound" | "outbound";
   externalMessageId: string;
   sender: string | null;
+  /** The From display name — inbound only; never sent when unknown, so a stored name is never wiped. */
+  sender_name?: string | null;
   recipients: Record<string, unknown>;
   subject: string | null;
   body_html: string | null;
@@ -279,8 +281,9 @@ export async function upsertMessage(input: MessageUpsertInput): Promise<void> {
     // writes outbound, so an inbound verdict on such a row only means the sender list missed one of our inboxes —
     // which turned Nicole's introduction into the lead's words and undid the 29 Oct home-thread filing.
     if ((existing as { direction?: string | null }).direction === "outbound" && preserveable.direction === "inbound") {
-      const { direction: _kept, ...rest } = preserveable;
+      const { direction: _kept, sender_name: _name, ...rest } = preserveable;
       void _kept;
+      void _name;
       await supabase.from("messages").update(rest).eq("workspace_id", ctx.workspaceId).eq("id", existing.id);
       return;
     }
@@ -487,6 +490,9 @@ async function backfillConversation(
         direction,
         externalMessageId,
         sender: r.from_email_address ?? r.from_name ?? fallbackSender,
+        ...(direction === "inbound" && typeof r.from_name === "string" && r.from_name.trim()
+          ? { sender_name: r.from_name.trim().slice(0, 200) }
+          : {}),
         recipients: {
           to: backfillTo.length > 0
             ? backfillTo
@@ -678,6 +684,9 @@ export async function handleEmailBisonEvent(envelope: EmailBisonWebhookEnvelope)
     direction: msg.direction,
     externalMessageId: msg.externalMessageId,
     sender: msg.sender,
+    // The From display name (audit, 30 Nov: never stored, which switched off the relay's same-name agent rule and the
+    // DNC rule that stops the person's other addresses under the same name).
+    ...(msg.sender_name ? { sender_name: msg.sender_name } : {}),
     recipients: msg.recipients,
     subject: msg.subject,
     body_html: msg.body_html,
