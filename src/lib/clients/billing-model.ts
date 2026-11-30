@@ -427,6 +427,18 @@ export function foundByEmail(snap: AccountSnapshot, suggestions: EmailSuggestion
   });
 }
 
+/**
+ * Whether a client has anything in Stripe: Stripe ids on its record, or anything the Billing tab counts for it — a
+ * customer linked by a person (pay per lead's card, "Yes, it's theirs"), a name match, a subscription the OS made.
+ * The record's own ids alone miss those, and a client with real payments read as "not on Stripe" (audit 30 Nov).
+ */
+export function onStripe(
+  record: { stripeCustomerId: string | null; stripeSubscriptionId: string | null },
+  billing: Pick<ClientBilling, "customers" | "subscriptions"> | null | undefined,
+): boolean {
+  return !!(record.stripeCustomerId || record.stripeSubscriptionId) || !!billing && (billing.customers.length > 0 || billing.subscriptions.length > 0);
+}
+
 /** Every client's billing, from one account snapshot. */
 export function buildBilling(
   clients: BillingClientRef[],
@@ -836,6 +848,16 @@ export function billingTotals(snap: AccountSnapshot, perClient: Map<string, Clie
 
 export interface UpcomingCharge { date: string; clientId: string | null; subscription: string; amount: number; every: string }
 
+/** `t` (unix seconds) moved on `months` calendar months, its day kept but never past the month's last day. */
+function addMonthsKept(t: number, months: number): number {
+  const d = new Date(t * 1000);
+  const m = d.getUTCMonth() + months;
+  const y = d.getUTCFullYear() + Math.floor(m / 12);
+  const month = ((m % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, month + 1, 0)).getUTCDate();
+  return Date.UTC(y, month, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()) / 1000;
+}
+
 /** The billing calendar: each live subscription's next charges in the window (cycles repeat inside it). */
 export function upcomingCharges(snap: AccountSnapshot, perClient: Map<string, ClientBilling>, days = 30, now = Date.now()): UpcomingCharge[] {
   const owner = new Map<string, string>();
@@ -851,8 +873,8 @@ export function upcomingCharges(snap: AccountSnapshot, perClient: Map<string, Cl
       // A cancellation already set: no charge on or after the day it stops.
       if (stopsBy(s, t)) break;
       if (t >= now / 1000 - 86_400) out.push({ date: etDay(t), clientId: owner.get(s.id) ?? null, subscription: s.id, amount: cents(s.items.reduce((a, x) => a + x.amount * x.quantity, 0) * (1 - s.percentOff / 100)), every: every(it) });
-      if (stepDays) t += stepDays * 86_400;
-      else { const d = new Date(t * 1000); d.setUTCMonth(d.getUTCMonth() + (it.interval === "year" ? 12 : 1) * it.intervalCount); t = d.getTime() / 1000; }
+      // Months counted from the first charge and kept in their month, as Stripe does: Jan 31 → Feb 28 → Mar 31, never Mar 3.
+      t = stepDays ? t + stepDays * 86_400 : addMonthsKept(s.periodEnd, (i + 1) * (it.interval === "year" ? 12 : 1) * it.intervalCount);
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { billingTotals, buildBilling, customerKey, monthsPaidByClient, revenueByDay, subscriptionRows, unattributedByCustomer, upcomingCharges, type AccountSnapshot, type StripeSubscription } from "./billing-model.ts";
+import { billingTotals, buildBilling, customerKey, monthsPaidByClient, onStripe, revenueByDay, subscriptionRows, unattributedByCustomer, upcomingCharges, type AccountSnapshot, type StripeSubscription } from "./billing-model.ts";
 
 const T = (iso: string) => Math.floor(Date.parse(`${iso}T15:00:00Z`) / 1000);
 const sub = (id: string, customer: string, amount: number, created: string, o: Partial<StripeSubscription> = {}): StripeSubscription => ({
@@ -126,6 +126,16 @@ test("billing calendar: each live subscription's next charges in the window, cyc
   assert.ok(!cal.some((c) => c.subscription === "sub_paused"), "paused collection is not upcoming");
 });
 
+test("billing calendar: a monthly charge on the 31st comes next on the month's last day, as Stripe charges it", () => {
+  const monthly = sub("sub_m", "cus_m", 900, "2026-10-31", { periodEnd: T("2027-01-31"), items: [{ amount: 900, interval: "month", intervalCount: 1, quantity: 1 }] });
+  const s: AccountSnapshot = { customers: [{ id: "cus_m", name: "Monthly Co", email: null, created: T("2026-10-31") }], subscriptions: [monthly], charges: [], invoices: [] };
+  const cal = upcomingCharges(s, new Map(), 30, Date.parse("2027-01-30T15:00:00Z"));
+  // Jan 31 → Feb 28 (29 days later, inside the 30-day window) — not Mar 3, which JavaScript's month overflow made it.
+  assert.deepEqual(cal.map((c) => c.date), ["2027-01-31", "2027-02-28"]);
+  const long = upcomingCharges(s, new Map(), 125, Date.parse("2027-01-30T15:00:00Z"));
+  assert.deepEqual(long.map((c) => c.date), ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31"], "back to the 31st after a short month");
+});
+
 /* ------------------------------------------------ the Performance page (13 Oct) --- */
 
 test("the subscriptions list has exactly the rows the Active and Paused tiles count", () => {
@@ -220,4 +230,14 @@ test("revenue per day adds up to everything ever collected, less refunds", () =>
   assert.equal(Math.round([...byDay.values()].reduce((a, b) => a + b, 0) * 100) / 100, totals.totalBilled);
   assert.equal(byDay.get("2026-06-11"), 650, "a partly refunded charge counts for what was kept");
   assert.equal(byDay.has("2026-09-28"), false, "a failed charge collected nothing");
+});
+
+test("on Stripe: the record's ids, or anything the Billing tab counts for the client (a person's link, a name match)", () => {
+  const none = { stripeCustomerId: null, stripeSubscriptionId: null };
+  assert.equal(onStripe(none, null), false);
+  assert.equal(onStripe(none, { customers: [], subscriptions: [] }), false);
+  assert.equal(onStripe({ ...none, stripeCustomerId: "cus_r" }, null), true);
+  // Linked on the Billing tab only (pay per lead's card, "Yes, it's theirs"): it has billing, the record has no ids.
+  const linked = buildBilling([{ id: "pp", name: "Per Lead Co", stripeCustomerId: null, stripeSubscriptionId: null }], snap, [{ clientId: "pp", customerId: "cus_other", subscriptionId: null, excluded: false }]).get("pp");
+  assert.equal(onStripe(none, linked), true);
 });
