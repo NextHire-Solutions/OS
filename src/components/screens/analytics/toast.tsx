@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { confirmsNow } from "./confirm-click";
 
 /*
  * Analytics' write feedback, in the workspace's idiom.
@@ -125,6 +127,16 @@ export function ConfirmButton({
   primary?: boolean;
 }) {
   const [armed, setArmed] = useState(false);
+  // When it was armed (a ref, so the very next click sees it) and the timer that disarms it.
+  const armedAt = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarm = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    armedAt.current = null;
+    setArmed(false);
+  }, []);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   return (
     <button
@@ -133,15 +145,19 @@ export function ConfirmButton({
       disabled={disabled}
       title={title}
       aria-label={armed ? armedLabel : `${label} — ${title}`}
-      onClick={() => {
-        if (!armed) {
+      onClick={(e) => {
+        if (armedAt.current === null) {
+          armedAt.current = Date.now();
           setArmed(true);
           // Disarms on its own, so a half-pressed delete cannot sit armed
           // waiting for an unrelated click later.
-          setTimeout(() => setArmed(false), 4000);
+          timer.current = setTimeout(disarm, 4000);
           return;
         }
-        setArmed(false);
+        // The second half of a double-click, or a click before the armed
+        // caption could be read, is not a confirmation (confirm-click.ts).
+        if (!confirmsNow({ armedAt: armedAt.current, now: Date.now(), detail: e.detail })) return;
+        disarm();
         onConfirm();
       }}
       style={{
