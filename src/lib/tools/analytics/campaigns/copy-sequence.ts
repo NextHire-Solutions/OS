@@ -4,6 +4,7 @@ import { getAnalyticsSupabase as getSupabase } from "@/lib/tools/analytics/supab
 import type { EBSequenceStep } from "@/lib/tools/analytics/emailbison/types.ts";
 import { clientFieldsProblem, fillSteps, usesClientFields } from "./client-fields.ts";
 import { clientFieldValuesForCampaign } from "./client-fields-load";
+import { sentByStep } from "./step-sends.ts";
 
 /*
  * Copying a sequence between campaigns (spec §9.4).
@@ -136,27 +137,9 @@ async function fetchTargetSteps(campaignId: number): Promise<EBSequenceStep[]> {
   }
 }
 
-/*
- * The target's steps that have sent (EmailBison refuses to delete those).
- * One row per step per day, so a long campaign passes 1,000 rows: paged, and a
- * failed read throws — "nothing has sent" must never be a read error.
- */
+/** The target's steps that have sent (EmailBison refuses to delete those): paged, and a read error throws. */
 async function sentStepIds(campaignId: number): Promise<Set<number>> {
-  const sb = getSupabase();
-  const out = new Set<number>();
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await sb
-      .from("campaign_step_stats_daily")
-      .select("sequence_step_id, stat_date")
-      .eq("campaign_id", campaignId)
-      .gt("sent", 0)
-      .order("sequence_step_id")
-      .order("stat_date")
-      .range(from, from + 999);
-    if (error) throw new Error(`campaign_step_stats_daily: ${error.message}`);
-    for (const row of (data ?? []) as Array<{ sequence_step_id: number }>) out.add(row.sequence_step_id);
-    if (!data || data.length < 1000) return out;
-  }
+  return new Set((await sentByStep(campaignId)).keys());
 }
 
 /** An error after which EmailBison may still have made the change (a 5xx, or no answer at all). */
