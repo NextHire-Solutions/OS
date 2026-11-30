@@ -185,6 +185,22 @@ test("editing fills the form from the client, and round-trips", () => {
   assert.equal(p.time_zone, "America/New_York");
 });
 
+// Audit 30 Nov (23 Nov M1): the sync links campaigns by name OR alias; saving an edit must not unlink the alias ones.
+test("saving an edit keeps the campaigns linked through an alias", () => {
+  const c = {
+    id: "de-la", name: "Douglas Elliman Los Angeles", plan: "production", start_date: null, weekly_target: 3,
+    monthly_target: 0, billing_anchor_date: null, billing_interval: "biweekly", billing_interval_days: null,
+    time_zone: null, campaign_aliases: ["Douglas Elliman LA"],
+  } as unknown as DashboardClient;
+  const bison = [
+    { id: "b1", name: "Douglas Elliman LA - Westside" },
+    { id: "b2", name: "Douglas Elliman Los Angeles - Valley" },
+    { id: "b3", name: "Compass Boston" },
+  ];
+  const p = toPayload({ ...formForClient(c), timeZone: "America/Los_Angeles" }, [], bison);
+  assert.deepEqual(p.bison_campaign_ids, ["b1", "b2"]);
+});
+
 test("a client with nothing set produces empty strings, not the word null", () => {
   const c = {
     id: "abc", name: "New", plan: "production", start_date: null, weekly_target: 3,
