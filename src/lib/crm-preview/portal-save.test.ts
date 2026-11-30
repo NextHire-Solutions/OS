@@ -125,7 +125,8 @@ if (canMock) {
       ...realMarket,
       agentsByIds: async (ids: readonly string[]) => {
         if (++lookups > lookupsBeforeFailing) throw new Error("agents: the agent database did not answer");
-        return agentDb.filter((a) => ids.includes(a.id));
+        const want = new Set(ids);
+        return agentDb.filter((a) => want.has(a.id));
       },
     },
   });
@@ -588,6 +589,21 @@ test("Market: no limit onto any list (24 Nov, Sankalp) — every agent that matc
   fake.seed("client_dnc_entries", []);
   okResult(await run({ type: "market.moveAll", list: "market", query: "", to: "Prospects" }));
   assert.equal(fake.rows("os_demo_prospects").filter((x) => x.portal_id === PORTAL).length, 2345, "all 2,345 onto Prospects, in parts");
+});
+
+test("Market: a Select all of tens of thousands onto the DNC List answers in seconds — never a scan of the list per agent (the server's one thread held for minutes)", { skip }, async () => {
+  seed();
+  const N = 50_000;
+  agentDb = Array.from({ length: N }, (_, i) => agent(`big${i}`, `Big Agent ${i}`, [`big${i}@x.test`, null]));
+  matching = { ids: agentDb.map((a) => a.id), total: N };
+  const t0 = performance.now();
+  okResult(await run({ type: "market.moveAll", list: "market", query: "", to: "DNC List" }));
+  const ms = performance.now() - t0;
+  assert.equal(fake.rows("client_dnc_entries").filter((x) => x.client_id === PORTAL && /^Big Agent /.test(String(x.name))).length, N, "every one on the list");
+  assert.equal(fake.rows("os_market_dnc_emails").filter((x) => x.client_id === PORTAL).length, N, "each address kept once, against its own new entry");
+  // Before (audit 30 Nov): ~45 s at this size in one line alone (each address against every added row), ~4 min at a
+  // 115,000-agent market — with every other request to the OS waiting.
+  assert.ok(ms < 15_000, `moved ${N.toLocaleString("en-US")} in ${Math.round(ms)} ms`);
 });
 
 test("Market: a part of the rows that doesn't save — those in are kept and blocked, the rest left where they were, and said", { skip }, async () => {

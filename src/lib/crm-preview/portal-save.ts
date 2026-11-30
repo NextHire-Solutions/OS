@@ -793,10 +793,28 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
   // different person of the same name the client typed in themselves (28 Oct audit).
   const ours = (row: { email: string | null; name: string | null; notes: string | null }) => (lower(row.email) ? emails.has(lower(row.email)) : row.notes === FROM_MARKET && names.has(personKey(row.name)));
   const dncAgents = dnc.filter((d) => d.kind === "agent");
-  const matchOf = <R extends { name: string | null; email: string | null }>(rows: R[], ag: AgentRow): R | undefined =>
-    rows.find((row) => (lower(row.email) ? preferredOf(ag).includes(lower(row.email)) : personKey(row.name) === personKey(ag.full_name) && personKey(ag.full_name).length >= 5));
+  // The first of `rows` that is this agent: by the row's address (the agent's preferred one), or — a row with none — by
+  // name. Indexed once, never a scan per agent: since 24 Nov a Select all moves tens of thousands at once, and a scan of
+  // the list per agent (or of every added row per address) held the server's one thread for minutes (50,000 agents:
+  // ~45 s for one such line alone) — every client and teammate waiting on it.
+  const firstMatch = <R extends { name: string | null; email: string | null }>(rows: readonly R[]) => {
+    const byEmail = new Map<string, number>();
+    const byName = new Map<string, number>();
+    rows.forEach((row, i) => {
+      const e = lower(row.email);
+      if (e) { if (!byEmail.has(e)) byEmail.set(e, i); }
+      else { const k = personKey(row.name); if (!byName.has(k)) byName.set(k, i); }
+    });
+    return (ag: AgentRow): R | undefined => {
+      const key = personKey(ag.full_name);
+      const at = [...preferredOf(ag).map((e) => byEmail.get(e)), key.length >= 5 ? byName.get(key) : undefined].filter((i): i is number => i !== undefined);
+      return at.length ? rows[Math.min(...at)] : undefined;
+    };
+  };
+  const onMine = firstMatch(mine.filter(theirs));
+  const onDnc = firstMatch(dncAgents.filter(theirs));
   const onto = a.to === "My Agents" || a.to === "DNC List";
-  const adding = agents.filter((ag) => (a.to === "My Agents" ? !matchOf(mine.filter(theirs), ag) : a.to === "DNC List" ? !matchOf(dncAgents.filter(theirs), ag) : false));
+  const adding = agents.filter((ag) => (a.to === "My Agents" ? !onMine(ag) : a.to === "DNC List" ? !onDnc(ag) : false));
   const n = agents.length;
   const who1 = n === 1 ? (agents[0].full_name ?? "1 agent") : `${n.toLocaleString("en-US")} agents`;
 
@@ -810,7 +828,12 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
   if (adding.length && onto) {
     // Each new row to its agent by name — never by the order rows come back (agents of one name share it either way).
     const byName = new Map<string, AgentRow[]>();
-    for (const ag of adding) byName.set(ag.full_name ?? "Unnamed agent", [...(byName.get(ag.full_name ?? "Unnamed agent") ?? []), ag]);
+    for (const ag of adding) {
+      const name = ag.full_name ?? "Unnamed agent";
+      const same = byName.get(name);
+      if (same) same.push(ag);
+      else byName.set(name, [ag]);
+    }
     for (let i = 0; i < adding.length; i += MOVE_INSERT_PART) {
       const part = adding.slice(i, i + MOVE_INSERT_PART);
       const { data, error } = a.to === "My Agents"
@@ -843,7 +866,8 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
     const table = a.to === "My Agents" ? "client_agents" : "client_dnc_entries";
     // Stopped part way: only the agents now on the list (those just added) — the rest stay where they were, unblocked.
     const onIt = stopped ? added.flatMap((r) => (r.agent ? [r.agent] : [])) : agents;
-    const rest = stopped ? [] : agents.flatMap(preferredOf).filter((e) => !added.some((r) => r.emails.includes(e)));
+    const addedEmails = new Set(added.flatMap((r) => r.emails));
+    const rest = stopped ? [] : agents.flatMap(preferredOf).filter((e) => !addedEmails.has(e));
     const newOnes = stopped ? onIt : adding;
     if (a.to === "DNC List" && newOnes.length) after(() => notifyPortalDncBulkAdd({ clientId: C, entries: newOnes.map((ag) => ({ name: ag.full_name, handle: null })) }));
     after(async () => {
@@ -870,11 +894,13 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
   // (or by that address — then nothing more is needed: the entry holds it).
   if (a.to === "DNC List") {
     const keep: Array<{ entry_id: string; client_id: string; email: string; added_by: string }> = [];
+    const freshOf = new Map<AgentRow, (typeof added)[number]>();
+    for (const r of added) if (r.agent && !freshOf.has(r.agent)) freshOf.set(r.agent, r);
     for (const ag of agents) {
       const email = preferredOf(ag)[0];
       if (!email) continue;
-      const fresh = added.find((r) => r.agent === ag);
-      const there = fresh ? null : matchOf(dncAgents.filter(theirs), ag);
+      const fresh = freshOf.get(ag);
+      const there = fresh ? null : onDnc(ag);
       if (fresh) keep.push({ entry_id: fresh.id, client_id: C, email, added_by: who });
       else if (there && lower(there.email) !== email) keep.push({ entry_id: there.id, client_id: C, email, added_by: who });
     }
