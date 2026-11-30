@@ -6,6 +6,7 @@ import { campaignPortalView } from "@/lib/clients/campaign-portals";
 import { introView } from "@/lib/clients/intro-override";
 import { stripeSummaries } from "@/lib/clients/stripe-summary";
 import { getAccountBilling } from "@/lib/clients/billing-account";
+import { onStripe } from "@/lib/clients/billing-model";
 import { introContactEmails } from "@/lib/tools/master-inbox/inbox/intro-macro";
 import { introSenderEmail } from "@/lib/tools/master-inbox/inbox/intro-sender";
 import { loadCommissions } from "@/lib/commissions/load";
@@ -192,7 +193,9 @@ export async function clientBillingTool(query: string) {
   // Open payment links (Create subscription on the record) — most often for a client not on Stripe yet.
   // Moved here from the Onboarding tool when that section was removed (9 Oct).
   const openPaymentLinks = await openLinks(c.id).catch(() => null);
-  if (!c.stripeCustomerId && !c.stripeSubscriptionId) {
+  // Every subscription and card the client owns (billing-model.ts, 6 Oct) — a person's link counts, not only the record's ids.
+  const acct = await getAccountBilling().then((a) => a.byClient.get(c.id) ?? null).catch(() => null);
+  if (!onStripe(c, acct)) {
     return { client: c.name, linkedToStripe: false, openPaymentLinks, note: "Not linked to Stripe, so there is no billing data. Add its Stripe subscription on the client's record." };
   }
   const { byId, failed } = await stripeSummaries([{ id: c.id, name: c.name, stripeCustomerId: c.stripeCustomerId, stripeSubscriptionId: c.stripeSubscriptionId }]);
@@ -213,8 +216,6 @@ export async function clientBillingTool(query: string) {
     invoices = all.map(invRow);
   }
   const open = invoices.filter((i) => i.status === "open" || i.status === "past_due");
-  // Every subscription and card the client owns (billing-model.ts, 6 Oct).
-  const acct = await getAccountBilling().then((a) => a.byClient.get(c.id) ?? null).catch(() => null);
   return {
     client: c.name,
     linkedToStripe: true,
@@ -237,7 +238,9 @@ export async function clientBillingTool(query: string) {
 
 export async function billingOverviewTool(o: { days?: number } = {}) {
   const all = await clients();
-  const linked = all.filter((c) => c.stripeCustomerId || c.stripeSubscriptionId);
+  // The business across every subscription (billing-model.ts, 6 Oct): no double counting of shared cards.
+  const acct = await getAccountBilling().catch(() => null);
+  const linked = all.filter((c) => onStripe(c, acct?.byClient.get(c.id)));
   const { byId, failed } = await stripeSummaries(linked);
   const mrrRows = linked.map((c) => ({ client: c.name, status: c.status, mrr: byId[c.id]?.mrr ?? null, totalSpend: byId[c.id]?.totalSpend ?? null }));
   const open = await listInvoices({ status: "open" }, 300);
@@ -252,8 +255,6 @@ export async function billingOverviewTool(o: { days?: number } = {}) {
   const bySub = new Map(linked.filter((c) => c.stripeSubscriptionId).map((c) => [c.stripeSubscriptionId!, c]));
   const unpaid = open.map((i) => ({ client: (invSub(i) && bySub.get(invSub(i)!)?.name) ?? customerLabel(i.customer), ...invRow(i) }))
     .sort((a, b) => (a.status === b.status ? (b.outstanding ?? 0) - (a.outstanding ?? 0) : a.status === "past_due" ? -1 : 1));
-  // The business across every subscription (billing-model.ts, 6 Oct): no double counting of shared cards.
-  const acct = await getAccountBilling().catch(() => null);
   // Stripe payment links made with "Create subscription" and not paid yet — not invoices (9 Oct).
   const { data: linkRows, error: linkErr } = await mi().from("os_payment_links")
     .select("client_id, amount_cents, every, created_at, url").eq("status", "open").order("created_at", { ascending: false });
@@ -281,7 +282,7 @@ export async function billingOverviewTool(o: { days?: number } = {}) {
     failedPaymentRule: `Every failed attempt notifies the OS bell; after ${blockThreshold()} attempts (first + 3 retries) the portal is blocked until paid — ${blockingEnabled() ? "ON" : "dry run only for now"}.`,
     openPaymentLinks,
     clientsOnStripe: linked.length,
-    clientsNotOnStripe: all.filter((c) => !c.stripeCustomerId && !c.stripeSubscriptionId).map((c) => c.name),
+    clientsNotOnStripe: all.filter((c) => !onStripe(c, acct?.byClient.get(c.id))).map((c) => c.name),
     byMrr: mrrRows.filter((r) => r.mrr != null).sort((a, b) => (b.mrr ?? 0) - (a.mrr ?? 0)),
     unpaidInvoices: { count: unpaid.length, pastDue: unpaid.filter((u) => u.status === "past_due").length, amount: money(unpaid.reduce((t, u) => t + (u.outstanding ?? 0), 0)), invoices: unpaid.slice(0, 40) },
     note: failed.length ? `Stripe could not be read for: ${failed.join(", ")}.` : "From Stripe, read live.",

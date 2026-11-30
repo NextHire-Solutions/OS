@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { billingTotals, buildBilling, customerKey, monthsPaidByClient, revenueByDay, subscriptionRows, unattributedByCustomer, upcomingCharges, type AccountSnapshot, type StripeSubscription } from "./billing-model.ts";
+import { billingTotals, buildBilling, customerKey, monthsPaidByClient, onStripe, revenueByDay, subscriptionRows, unattributedByCustomer, upcomingCharges, type AccountSnapshot, type StripeSubscription } from "./billing-model.ts";
 
 const T = (iso: string) => Math.floor(Date.parse(`${iso}T15:00:00Z`) / 1000);
 const sub = (id: string, customer: string, amount: number, created: string, o: Partial<StripeSubscription> = {}): StripeSubscription => ({
@@ -230,4 +230,14 @@ test("revenue per day adds up to everything ever collected, less refunds", () =>
   assert.equal(Math.round([...byDay.values()].reduce((a, b) => a + b, 0) * 100) / 100, totals.totalBilled);
   assert.equal(byDay.get("2026-06-11"), 650, "a partly refunded charge counts for what was kept");
   assert.equal(byDay.has("2026-09-28"), false, "a failed charge collected nothing");
+});
+
+test("on Stripe: the record's ids, or anything the Billing tab counts for the client (a person's link, a name match)", () => {
+  const none = { stripeCustomerId: null, stripeSubscriptionId: null };
+  assert.equal(onStripe(none, null), false);
+  assert.equal(onStripe(none, { customers: [], subscriptions: [] }), false);
+  assert.equal(onStripe({ ...none, stripeCustomerId: "cus_r" }, null), true);
+  // Linked on the Billing tab only (pay per lead's card, "Yes, it's theirs"): it has billing, the record has no ids.
+  const linked = buildBilling([{ id: "pp", name: "Per Lead Co", stripeCustomerId: null, stripeSubscriptionId: null }], snap, [{ clientId: "pp", customerId: "cus_other", subscriptionId: null, excluded: false }]).get("pp");
+  assert.equal(onStripe(none, linked), true);
 });

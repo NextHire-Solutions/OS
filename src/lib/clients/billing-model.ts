@@ -427,6 +427,18 @@ export function foundByEmail(snap: AccountSnapshot, suggestions: EmailSuggestion
   });
 }
 
+/**
+ * Whether a client has anything in Stripe: Stripe ids on its record, or anything the Billing tab counts for it — a
+ * customer linked by a person (pay per lead's card, "Yes, it's theirs"), a name match, a subscription the OS made.
+ * The record's own ids alone miss those, and a client with real payments read as "not on Stripe" (audit 30 Nov).
+ */
+export function onStripe(
+  record: { stripeCustomerId: string | null; stripeSubscriptionId: string | null },
+  billing: Pick<ClientBilling, "customers" | "subscriptions"> | null | undefined,
+): boolean {
+  return !!(record.stripeCustomerId || record.stripeSubscriptionId) || !!billing && (billing.customers.length > 0 || billing.subscriptions.length > 0);
+}
+
 /** Every client's billing, from one account snapshot. */
 export function buildBilling(
   clients: BillingClientRef[],
