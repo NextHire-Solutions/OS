@@ -276,6 +276,21 @@ test("saves to one campaign run one at a time; the second sees the first's resul
   assert.equal(f.live().find((s) => s.id === 11)!.body, "<p>First save.</p>");
 });
 
+test("saves to one campaign from two portals of one client (no campaign routes: both list it) also wait for each other", async () => {
+  const f = fake();
+  const OTHER_PORTAL = "99999999-2222-3333-4444-555555555555";
+  const a = input(steps());
+  a.emails[1].versions[0].text = "From the Boston portal.";
+  const b = input(steps());
+  b.emails[2].versions[0].text = "From the Florida portal.";
+  const [ra, rb] = await Promise.all([saveCampaign(PORTAL, "77", a, "a@x.com", f.deps), saveCampaign(OTHER_PORTAL, "77", b, "b@x.com", f.deps)]);
+  assert.equal(ra.ok, true);
+  // Made before the first save landed: refused as stale, never written over it (audit 23 Nov, portal L2).
+  assert.equal((rb as { status: number }).status, 409);
+  assert.equal(f.live().find((s) => s.id === 11)!.body, "<p>From the Boston portal.</p>");
+  assert.equal(f.live().find((s) => s.id === 12)!.body, "<p>Last one.</p>");
+});
+
 test("the Demo Portal: its own samples, saved to its own rows, nothing to EmailBison or Slack", async () => {
   const f = fake();
   const list = await listCampaigns(DEMO_PORTAL_ID, f.deps);

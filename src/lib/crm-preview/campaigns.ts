@@ -297,7 +297,9 @@ export interface SaveOutcome {
 export async function saveCampaign(portalId: string, campaignId: string, input: SaveInput, who: string, deps: CampaignDeps = realDeps(), opts: NameOpts = {}): Promise<CampaignResult<SaveOutcome>> {
   // The labels as the save found the campaigns; every view the page gets back is named with them (`named`).
   const ref: LabelRef = {};
-  const r = await oneAtATime(`${portalId}:${campaignId}`, async () => {
+  // Keyed by the CAMPAIGN, not the portal (audit 23 Nov, portal L2): a client with several portals and no campaign
+  // routes lists the same campaigns on each, and two saves from two portals must still wait for each other.
+  const r = await oneAtATime(isDemoPortal(portalId) ? `demo:${campaignId}` : `emailbison:${campaignId}`, async () => {
     // The Area field (24 Nov): this campaign's area, filled in where the client wrote it (areaInChanged — against the
     // live emails, in saveDemo / saveReal) before anything is checked or written.
     const label = await labelFor(portalId, campaignId, deps).catch(() => null);
