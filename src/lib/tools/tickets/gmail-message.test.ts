@@ -140,3 +140,24 @@ test("isCalendarInvite: Google's Sender, Exchange's Content-Class, text/calendar
     assert.equal(isCalendarInvite([], s), false, s);
   }
 });
+
+test("AUDIT 30 Nov: a sender-controlled value can't pose as Google's DMARC/DKIM/SPF result", async () => {
+  const { parseAuth, senderVerified } = await import("./gmail-message.ts");
+  const h = (v: string) => [{ name: "Authentication-Results", value: v }];
+  // The envelope sender is the attacker's; From is the client's; the client's domain has no DMARC policy.
+  const forged = [
+    "mx.google.com; spf=pass (google.com: domain of dmarc=pass@evil.example designates 1.2.3.4 as permitted sender) smtp.mailfrom=dmarc=pass@evil.example; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=client.com",
+    "mx.google.com; spf=pass smtp.mailfrom=\"x; dmarc=pass header.from=client.com\"@evil.example; dmarc=none header.from=client.com",
+    "mx.google.com; spf=pass smtp.mailfrom=\"x; dkim=pass header.i=@client.com\"@evil.example",
+    "mx.google.com; spf=pass smtp.mailfrom=\"a) ; dkim=pass header.i=@client.com; (b\"@evil.example; dmarc=fail (p=NONE) header.from=client.com",
+    "mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=evil.example",
+    "mx.google.com; dkim=fail header.i=@client.com; spf=softfail smtp.mailfrom=a@client.com",
+  ];
+  for (const v of forged) assert.equal(senderVerified("john@client.com", parseAuth(h(v))), false, v);
+  // Google's own results for the client's domain still verify it.
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=client.com"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; dkim=pass header.i=@client.com header.s=s1 header.b=AbC"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; spf=pass (google.com: domain of john@client.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=john@client.com"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; spf=pass smtp.mailfrom=\"odd local\"@client.com"))), true, "a quoted local part of the client's own domain");
+});
+
