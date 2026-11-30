@@ -4,6 +4,7 @@ import { grantsForRequest } from "@/lib/workspace/tool-paths";
 import { preSplitToolGrants } from "@/lib/workspace/switch-transition";
 import { tokenRouteOpen } from "@/lib/http/token-routes";
 import { routedPath } from "@/lib/http/routed-path";
+import { crossSiteWrite } from "@/lib/http/own-origin";
 import { PROXY_ALLOWLIST as MASTER_INBOX_PUBLIC } from "@/lib/tools/master-inbox/webhooks/public-paths";
 
 /** Routes an x-admin-token may open without a session. Exact paths, no prefixes. */
@@ -266,6 +267,19 @@ export async function proxy(request: NextRequest) {
     const home = new URL("/", request.url);
     home.searchParams.set("denied", tool);
     return NextResponse.redirect(home);
+  }
+
+  /*
+   * A change made with the staff cookie comes only from the OS's own pages (30 Nov audit; lib/http/own-origin.ts): the
+   * cookie travels with requests from every *.brokerstaffer.com site, so without this a page on any of them could
+   * delete a client, pause its billing or send email in a signed-in teammate's name. The OAuth consent form keeps its
+   * own, slightly different Origin rule (api/oauth/authorize/route.ts).
+   */
+  if (pathname.startsWith("/api/") && pathname !== "/api/oauth/authorize" && crossSiteWrite(request.method, request.headers)) {
+    return NextResponse.json(
+      { error: "Forbidden", detail: "Changes are accepted only from BrokerStaffer OS's own pages." },
+      { status: 403 },
+    );
   }
 
   /*
