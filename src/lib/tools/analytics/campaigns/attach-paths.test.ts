@@ -26,12 +26,15 @@ mock.module("@/lib/tools/analytics/emailbison/client.ts", {
     }),
   },
 });
-const chain = (rows: unknown[]) => {
+/** Tables whose upsert fails (the database refusing a write). */
+const failUpsert = new Set<string>();
+const writes: Array<{ table: string; op: string }> = [];
+const chain = (rows: unknown[], table = "") => {
   const b: Record<string, unknown> = {};
   for (const k of ["select", "eq", "in", "order", "limit", "neq", "is"]) b[k] = () => b;
   b.maybeSingle = async () => ({ data: rows[0] ?? null, error: null });
-  b.insert = async () => ({ error: null });
-  b.upsert = async () => ({ error: null });
+  b.insert = async () => (writes.push({ table, op: "insert" }), { error: null });
+  b.upsert = async () => (writes.push({ table, op: "upsert" }), { error: failUpsert.has(table) ? { message: "upstream connect error" } : null });
   b.update = () => b;
   b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(ok);
   return b;
@@ -40,7 +43,7 @@ mock.module("@/lib/tools/analytics/supabase", {
   namedExports: {
     analyticsTeamId: () => 7,
     getAnalyticsSupabase: () => ({
-      from: (table: string) => chain(table === "clients" ? [{ id: "c1", name: "Carolina Realty Advisors" }, { id: "c2", name: "The Toll Group" }] : table === "campaigns" ? [{ name: "Source campaign" }] : []),
+      from: (table: string) => chain(table === "clients" ? [{ id: "c1", name: "Carolina Realty Advisors" }, { id: "c2", name: "The Toll Group" }] : table === "campaigns" ? [{ name: "Source campaign" }] : [], table),
       rpc: async () => ({ data: [11, 12, 13], error: null }),
     }),
   },
@@ -108,4 +111,19 @@ test("Duplicate to other markets: health unreadable — the campaigns are made w
   assert.equal(s.created, 2);
   assert.deepEqual(attached, []);
   assert.ok(s.targets.every((t) => t.inboxes === 0 && /No inboxes added/.test(String(t.note))));
+});
+
+test("Duplicate to other markets: caching the new campaigns fails AFTER they exist — no throw (no bare 500 to retry into duplicates); ids and audit kept", async () => {
+  attached.length = 0; writes.length = 0; health = leaveOut([]);
+  failUpsert.add("campaigns");
+  try {
+    const s = await fanOutToClients(55, ["c1", "c2"], "{client} + Market", { copyInboxes: false }, "person@example.com", 7);
+    assert.equal(s.created, 2);
+    assert.ok(s.targets.every((t) => t.ok && typeof t.campaignId === "number"), "the ids the caller needs");
+    assert.ok(s.targets.every((t) => /Do not create it again/.test(String(t.error))));
+    assert.ok(writes.some((w) => w.table === "campaign_audit_log" && w.op === "insert"), "the audit is written");
+    assert.ok(!writes.some((w) => w.table === "campaign_clients"), "no pin against an uncached campaign");
+  } finally {
+    failUpsert.delete("campaigns");
+  }
 });
