@@ -100,14 +100,23 @@ interface BisonChartResp {
   data: BisonChartSeries[];
 }
 
-export async function listBisonCampaigns(): Promise<BisonCampaignSummary[]> {
+/*
+ * A runaway guard, never a silent cut (Nov 2026). EmailBison serves 15 campaigns a page whatever is asked, so the old
+ * 50-page cap stopped at 750 campaigns — and the sync's relink then UNLINKED every client's campaigns past that point
+ * and dropped their sends from the weekly totals. Reaching the guard with pages left now fails the Bison step instead.
+ */
+export const BISON_MAX_PAGES = 400;
+
+export async function listBisonCampaigns(maxPages: number = BISON_MAX_PAGES): Promise<BisonCampaignSummary[]> {
   const all: BisonCampaignSummary[] = [];
-  // Cap at 50 pages defensively.
-  for (let page = 1; page <= 50; page++) {
+  for (let page = 1; ; page++) {
     const resp = await get<BisonCampaignsPage>('/api/campaigns', { page });
     all.push(...(resp.data ?? []));
     const last = resp.meta?.last_page;
     if (!last || page >= last) break;
+    if (page >= maxPages) {
+      throw new Error(`Bison /api/campaigns has ${last} pages, more than the ${maxPages} read; nothing relinked`);
+    }
   }
   return all;
 }
