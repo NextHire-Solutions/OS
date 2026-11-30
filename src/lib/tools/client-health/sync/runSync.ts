@@ -115,6 +115,8 @@ export interface RunContext {
   todayET: string;
   todayInstantlyByCampaign: Map<string, number>;
   todayBisonByCampaign: Map<string, number>;
+  /** Campaigns whose daily figures could not be read this run: their clients' "today" is unknown, not 0. */
+  unreadableCampaigns: Set<string>;
 }
 
 export interface RunSyncOptions {
@@ -130,6 +132,7 @@ export function newRunContext(opts: RunSyncOptions = {}): RunContext {
     todayET: todayInET(),
     todayInstantlyByCampaign: new Map(),
     todayBisonByCampaign: new Map(),
+    unreadableCampaigns: new Set(),
   };
 }
 
@@ -143,6 +146,14 @@ export async function runSync(opts: RunSyncOptions = {}): Promise<SyncResult> {
   result.instantly = await runInstantly(ctx);
   result.bison = await runBison(ctx);
   result.corofy = await runCorofy(ctx);
+  /*
+   * Today's emails are the two sources' sum, so a source that failed would write the other one alone (Instantly-only
+   * is 0 today) over every client's figure. Kept as last written instead; the next good run writes it.
+   */
+  if (!result.instantly.ok || !result.bison.ok) {
+    console.warn(`[today-emails] skipped: ${!result.instantly.ok ? 'instantly' : 'bison'} step failed this run`);
+    return result;
+  }
   await updateClientsTodayEmails(ctx).catch((e) =>
     console.warn(`[today-emails] writeback failed: ${(e as Error).message}`),
   );
@@ -157,6 +168,8 @@ async function updateClientsTodayEmails(ctx: RunContext): Promise<void> {
   if (!clients) return;
   let written = 0;
   for (const c of clients as { id: string; instantly_campaign_ids: string[]; bison_campaign_ids: string[] }[]) {
+    // A campaign that couldn't be read leaves this client's figure as it was (a partial sum looks like a drop).
+    if ([...(c.instantly_campaign_ids ?? []), ...(c.bison_campaign_ids ?? [])].some((id) => ctx.unreadableCampaigns.has(id))) continue;
     let total = 0;
     for (const cid of c.instantly_campaign_ids ?? []) total += ctx.todayInstantlyByCampaign.get(cid) ?? 0;
     for (const cid of c.bison_campaign_ids ?? []) total += ctx.todayBisonByCampaign.get(cid) ?? 0;
@@ -433,6 +446,7 @@ export async function runInstantly(ctx: RunContext): Promise<SyncResult['instant
          */
         console.warn(`daily-analytics failed for ${cid}:`, (err as Error).message);
         unreadable.add(cid);
+        ctx.unreadableCampaigns.add(cid);
       }
     }
 
@@ -545,6 +559,7 @@ export async function runBison(ctx: RunContext): Promise<SyncResult['bison']> {
         // A failed fetch is not zero sends — see the Instantly job.
         console.warn(`bison daily-stats failed for ${cid} (int_id=${intId}):`, (err as Error).message);
         unreadable.add(cid);
+        ctx.unreadableCampaigns.add(cid);
       }
     }
 
