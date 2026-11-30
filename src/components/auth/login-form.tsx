@@ -3,21 +3,12 @@
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import { safeNext } from "@/lib/http/safe-next";
+
 /*
- * Where to land after a successful sign-in.
- *
- * `?next=` comes straight from the URL, so it is attacker-controlled. A bare
- * `startsWith("/")` check is NOT enough: the browser reads `//evil.com` as a
- * protocol-relative URL and would happily navigate off-site, which turns the
- * login page into an open redirect — a phishing primitive worth closing even
- * on an internal tool. Backslashes are rejected too, since some browsers
- * normalise `/\evil.com` the same way.
+ * Where to land after a successful sign-in: `?next=` comes straight from the URL, so it is attacker-controlled —
+ * only a path on the OS is followed (lib/http/safe-next.ts, which parses it the way the browser will).
  */
-function safeNext(next: string): string {
-  if (!next.startsWith("/")) return "/";
-  if (next.startsWith("//") || next.startsWith("/\\")) return "/";
-  return next;
-}
 
 export function LoginForm() {
   const router = useRouter();

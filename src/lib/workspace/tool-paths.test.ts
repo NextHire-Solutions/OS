@@ -138,7 +138,10 @@ test("splitting Client Portals out takes nothing from Master Inbox (13 Oct)", ()
   ]) {
     assert.equal(toolForPath(path), "inbox", path);
   }
-  // A look-alike is not a portal route: only a UUID after /clients is.
+  // A look-alike is not a portal route.
   assert.equal(toolForPath("/api/tools/master-inbox/portalsx"), "inbox");
-  assert.equal(toolForPath("/api/tools/master-inbox/clients/not-a-uuid"), "inbox");
+  // But every address under /clients/ other than the inbox's four feeds IS the portal-settings route (/clients/[id]),
+  // whatever its id looks like: Next decodes the id, so "not a UUID here" was no proof the route would refuse it (30 Nov).
+  assert.equal(toolForPath("/api/tools/master-inbox/clients/not-a-uuid"), "portals");
+  assert.equal(toolForPath("/api/tools/master-inbox/clients/%33f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f"), "portals");
 });

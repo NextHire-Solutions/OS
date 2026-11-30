@@ -99,5 +99,14 @@ export async function POST(request: NextRequest) {
   return NextResponse.json(outcome, { status: runResponseStatus(outcome) });
 }
 
-/** Same handler under GET, for schedulers that only issue GETs — as the tool's cron route did. */
-export const GET = POST;
+/**
+ * The same handler under GET, for schedulers that only issue GETs — as the tool's cron route did. Only for them: a
+ * person's Sync button POSTs, and a GET with a session alone ran a sync from any link, another site's included
+ * (30 Nov audit). Without the cron secret, 405.
+ */
+export async function GET(request: NextRequest) {
+  if (!bearerAuthorised(request.headers.get("authorization"), optionalEnv("ANALYTICS_CRON_SECRET"))) {
+    return NextResponse.json({ error: "Use POST." }, { status: 405, headers: { Allow: "POST" } });
+  }
+  return POST(request);
+}

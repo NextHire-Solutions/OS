@@ -49,3 +49,22 @@ test("an EmailBison job still runs", { skip }, async () => {
   assert.equal(res.status, 200);
   assert.deepEqual(runs, ["sync-senders"]);
 });
+
+/*
+ * GET is for schedulers that can only GET (30 Nov audit, w2-security L1): with a session alone it ran a manual sync
+ * from any link — a top-level GET from another site carries the staff cookie — and the proxy opens reads of the sync
+ * family to the Inboxes switch too. A person's Sync button POSTs; a GET now needs the cron secret.
+ */
+test("GET with a session but no cron secret runs nothing (405); with the secret it runs", { skip }, async () => {
+  const GET = (await import("./route.ts")).GET as unknown as (req: unknown) => Promise<Response>;
+  runs.length = 0;
+  const refused = await GET(request("sync-senders"));
+  assert.equal(refused.status, 405);
+  assert.equal(refused.headers.get("allow"), "POST");
+  const wrong = await GET(request("sync-senders", "Bearer wrong"));
+  assert.equal(wrong.status, 405);
+  assert.deepEqual(runs, []);
+  const ok = await GET(request("sync-senders", "Bearer cron-secret"));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(runs, ["sync-senders"]);
+});
