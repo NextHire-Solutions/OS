@@ -541,6 +541,25 @@ test("release: a held handover is sent through the same transport with its CC li
   assert.equal(s.state.sendsMade, 1);
 });
 
+test("AUDIT 30 Nov: fifty older terminal holds (stopped) never starve a releasable one", { skip }, async () => {
+  const { thread } = seed("emailbison");
+  const [agent] = await engine!.loadAgents(WORKSPACE);
+  const draft = pendingDraft(id(thread), agent.id, ORDINARY_DRAFT);
+  db.seed("agent_thread_state", [
+    ...Array.from({ length: 50 }, (_, i) => ({
+      workspace_id: WORKSPACE, thread_id: `stopped-${i}`, agent_id: agent.id, status: "stopped", stop_reason: "needs_human_review",
+      sends_attempted: 0, sends_made: 0, hold_reason: "needs_human_review", held_draft_id: null, held_at: `2026-09-0${1 + (i % 9)}T09:00:00.000Z`,
+    })),
+    {
+      workspace_id: WORKSPACE, thread_id: id(thread), agent_id: agent.id, status: "qualifying", step: 0, answers: [],
+      sends_attempted: 0, sends_made: 0, hold_reason: "outside_send_window", held_draft_id: id(draft), held_at: "2026-09-18T09:00:00.000Z",
+    },
+  ]);
+  const report = await engine!.releaseHeldReplies(WORKSPACE, NOW);
+  assert.equal(report.sent, 1, JSON.stringify(report.outcomes.slice(0, 3)));
+  assert.equal(sendCalls().length, 1);
+});
+
 test("release: a handover whose client has lost its introduction details stops instead of sending an introduction to nobody", { skip }, async () => {
   const { client, thread } = seed("emailbison");
   const [agent] = await engine!.loadAgents(WORKSPACE);

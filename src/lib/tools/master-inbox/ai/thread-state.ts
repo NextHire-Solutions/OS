@@ -152,14 +152,22 @@ export async function upsertThreadState(input: UpsertStateInput): Promise<boolea
   return true;
 }
 
-/** Everything a live agent wrote and could not send yet. Drives ai/release.ts. */
-export async function loadHeldStates(workspaceId: string, limit = 50): Promise<StoredThreadState[]> {
+/**
+ * Everything a live agent wrote and could not send yet. Drives ai/release.ts.
+ *
+ * `releasable`: only conversations the release job can still act on — not `stopped` or `handed_over`, which keep
+ * their hold_reason for the record (audit, 30 Nov: the 50 oldest were read, so once 50 terminal holds existed the
+ * release job saw only them, forever, and replies held outside the send window were never released).
+ */
+export async function loadHeldStates(workspaceId: string, limit = 50, opts: { releasable?: boolean } = {}): Promise<StoredThreadState[]> {
   const admin = createAdminSupabase();
-  const { data, error } = await admin
+  let query = admin
     .from("agent_thread_state")
     .select(COLUMNS)
     .eq("workspace_id", workspaceId)
-    .not("hold_reason", "is", null)
+    .not("hold_reason", "is", null);
+  if (opts.releasable) query = query.not("status", "in", "(stopped,handed_over)");
+  const { data, error } = await query
     .order("held_at", { ascending: true })
     .limit(limit);
   if (error) {
