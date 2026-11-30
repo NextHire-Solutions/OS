@@ -394,7 +394,8 @@ function Brokerages({ rows, liveGlobally, serverList }: { rows: BrokerageRow[]; 
               <th>Receives</th>
               <th>Per hour</th>
               <th>Mode</th>
-              <th>After the hand-off</th>
+              {/* Wraps onto two lines rather than being cut off at narrower widths (UI audit, 30 Nov: 1,100px). */}
+              <th style={{ whiteSpace: "normal" }}>After the hand-off</th>
               <th><span className="sr-only">Save</span></th>
             </tr>
           </thead>

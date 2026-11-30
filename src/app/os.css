@@ -213,6 +213,8 @@ button.ds-stat:hover { background: #FCFCFC !important; }
 .pf-tile-top .card-l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pf-tag { flex: none; font-family: var(--mono); font-size: 9.5px; letter-spacing: .12em; color: var(--x-faint); white-space: nowrap; }
 .pf-tile .card-n { white-space: nowrap; }
+/* Reply agent › agent card metrics: eight tiles in a row, so the figure is smaller than a page KPI and never leaves its tile. */
+.card-n.ra-metric-v { font-size: 20px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pf-tile .card-s { line-height: 1.45; }
 /* inline-block at line-height 1: as a plain inline its box was taller than the
    number's 1.05 line and stuck 3px out of the tile (ui-audit ESCAPES-PARENT). */

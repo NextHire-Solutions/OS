@@ -1528,10 +1528,12 @@ body.rail-collapsed .acc-btn:focus-visible::after{opacity:1;transform:translateY
 @media (max-width: 860px) {
   /* The history becomes a strip rather than disappearing: on a phone the
      sidebar is still how you get back to yesterday's question. */
-  .asst { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .asst-side { flex-direction: row; align-items: center; gap: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  /* minmax(0, 1fr), not 1fr: a bare 1fr is at least the strip's min-content width, so a long history row
+     widened the whole grid (1,800px on a phone) and pushed the chat off-screen (UI audit, 30 Nov). */
+  .asst { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .asst-side { flex-direction: row; align-items: center; gap: 8px; border-right: 0; border-bottom: 1px solid var(--line); min-width: 0; }
   .asst-new { margin: 10px 0 10px 12px; white-space: nowrap; }
-  .asst-list { display: flex; gap: 6px; padding: 8px 12px 8px 0; overflow-x: auto; overflow-y: hidden; }
+  .asst-list { display: flex; gap: 6px; padding: 8px 12px 8px 0; overflow-x: auto; overflow-y: hidden; min-width: 0; flex: 1 1 auto; }
   .asst-bucket { display: none; }
   .asst-item { flex: 0 0 auto; max-width: 190px; }
   .asst-turn, .asst-ask, .asst-error { padding-left: 16px; padding-right: 16px; }

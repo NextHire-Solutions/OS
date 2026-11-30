@@ -448,7 +448,9 @@ function Metric({ label, value, sub }: { label: string; value: number; sub?: str
   return (
     <div className="card" style={{ padding: "8px 10px" }}>
       <div className="card-l">{label}</div>
-      <div className="card-n tnum" style={{ fontSize: 18 }}>
+      {/* ra-metric-v: os.css sets every .card-n to 28px !important, which beat the inline 18px and pushed an
+          8-digit token count out of its tile (UI audit, 30 Nov). The class wins back the smaller size. */}
+      <div className="card-n tnum ra-metric-v" title={value.toLocaleString()}>
         {value.toLocaleString()}
       </div>
       {sub ? <div className="card-s">{sub}</div> : null}
