@@ -45,6 +45,31 @@ function retryPolicy(error: unknown) {
   return null;
 }
 
+/*
+ * For a call that CREATES something — a campaign, a copy of one, emails
+ * appended to a sequence. A 5xx or a dropped connection may come AFTER
+ * EmailBison made it (a proxy's 502/504, a socket reset on the answer), and
+ * sending it again makes a second campaign or a second set of emails. Only a
+ * 429 is certain not to have been processed, so only a 429 is sent again.
+ */
+function createRetryPolicy(error: unknown) {
+  return error instanceof EmailBisonApiError && error.statusCode === 429
+    ? { statusCode: 429, retryAfterMs: error.retryAfterMs }
+    : null;
+}
+
+/** Retry-After is seconds or an HTTP date; anything else is no hint at all. */
+function retryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : undefined;
+}
+
+/** How a call may be repeated: true (the default policy), false (never), "rate-limited" (a 429 only — creates). */
+type RetryMode = boolean | "rate-limited";
+
 export interface EmailBisonClientOptions {
   baseUrl: string;
   apiKey: string;
@@ -59,8 +84,11 @@ export class EmailBisonClient {
     this.apiKey = apiKey;
   }
 
-  /** `retry: false` — never sent twice (a create whose answer was lost may have been made: a retry would make two). */
-  async request<T>(endpoint: string, options: RequestInit = {}, opts: { retry?: boolean } = {}): Promise<T> {
+  /**
+   * `retry: false` — never sent twice (a create whose answer was lost may have been made: a retry would make two).
+   * `retry: "rate-limited"` — sent again only after a 429, which EmailBison refused before doing anything.
+   */
+  async request<T>(endpoint: string, options: RequestInit = {}, opts: { retry?: RetryMode } = {}): Promise<T> {
     return limited(async () => {
       const response = await fetch(`${this.baseUrl}${endpoint}`, {
         ...options,
@@ -91,12 +119,11 @@ export class EmailBisonClient {
           body = await response.text().catch(() => null);
         }
 
-        const retryAfter = response.headers.get("retry-after");
         throw new EmailBisonApiError(
           `EmailBison ${response.status} ${response.statusText} on ${endpoint}`,
           response.status,
           body,
-          retryAfter ? Number(retryAfter) * 1000 : undefined,
+          retryAfterMs(response.headers.get("retry-after")),
         );
       }
 
@@ -114,7 +141,7 @@ export class EmailBisonClient {
        */
       assertApplied(payload, endpoint);
       return payload as T;
-    }, opts.retry === false ? () => null : retryPolicy);
+    }, opts.retry === false ? () => null : opts.retry === "rate-limited" ? createRetryPolicy : retryPolicy);
   }
 
   /**
@@ -295,10 +322,11 @@ export class EmailBisonClient {
     return this.request<unknown>(`/api/campaigns/${id}/archive`, { method: "PATCH" });
   }
 
-  async duplicateCampaign(id: number, opts: { retry?: boolean } = {}) {
+  /** Makes a campaign: never repeated after a 5xx or a lost answer (see createRetryPolicy). */
+  async duplicateCampaign(id: number, opts: { retry?: RetryMode } = {}) {
     return this.request<{ data?: EBCampaign }>(`/api/campaigns/${id}/duplicate`, {
       method: "POST",
-    }, opts);
+    }, { retry: opts.retry === undefined || opts.retry === true ? "rate-limited" : opts.retry });
   }
 
   /** Settings only — name, limits, tracking flags. Never status. */
@@ -336,9 +364,11 @@ export class EmailBisonClient {
     title: string,
     steps: Array<Record<string, unknown>>,
   ) {
+    // Appends: a repeat after a 5xx or a lost answer would append the emails twice.
     return this.request<EBSequenceStepsResponse>(
       `/api/campaigns/v1.1/${campaignId}/sequence-steps`,
       { method: "POST", body: JSON.stringify({ title, sequence_steps: steps }) },
+      { retry: "rate-limited" },
     );
   }
 
@@ -596,11 +626,11 @@ export class EmailBisonClient {
    * `lead_ids` and `lead_list_id` are accepted and SILENTLY IGNORED here —
    * verified. Leads go on afterwards, via attachLeadsToCampaign.
    */
-  async createCampaign(name: string, opts: { retry?: boolean } = {}) {
+  async createCampaign(name: string, opts: { retry?: RetryMode } = {}) {
     return this.request<{ data?: EBCampaign }>("/api/campaigns", {
       method: "POST",
       body: JSON.stringify({ name, type: "outbound" }),
-    }, opts);
+    }, { retry: opts.retry === undefined || opts.retry === true ? "rate-limited" : opts.retry });
   }
 
   async deleteCampaign(id: number) {

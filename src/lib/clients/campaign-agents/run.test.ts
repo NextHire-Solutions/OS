@@ -278,3 +278,21 @@ test("stopping a job: done stays done; the rest are not added; a stopped job is 
   const after = await mod.runCampaignAgentJobs(deps());
   assert.equal(after.jobs, 0);
 });
+
+test("the client's lists: every address Market kept for its DNC moves, past 1,000 (a capped read lost the rest)", { skip }, async () => {
+  await load();
+  db.reset();
+  db.pageLimit = 1000;
+  try {
+    db.seed("os_clients", [{ id: "os-acme", name: "Acme Realty", aliases: [], mi_client_id: "aaaaaaaa-0000-4000-8000-000000000001" }]);
+    db.seed("os_campaign_portals", []);
+    db.seed("clients", [{ id: "aaaaaaaa-0000-4000-8000-000000000001", name: "Acme Realty", slug: "acme-realty", aliases: [] }]);
+    for (const t of ["client_agents", "client_dnc_entries", "client_pipeline_entries"]) db.seed(t, []);
+    db.seed("os_market_dnc_emails", Array.from({ length: 1200 }, (_, i) => ({ entry_id: i + 1, client_id: "aaaaaaaa-0000-4000-8000-000000000001", email: `kept${i + 1}@agent.test` })));
+    const lists = await mod.loadClientLists("os-acme");
+    assert.equal(lists.emails.size, 1200);
+    assert.ok(lists.emails.has("kept1150@agent.test"));
+  } finally {
+    db.pageLimit = null;
+  }
+});

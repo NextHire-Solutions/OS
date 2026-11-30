@@ -4,6 +4,7 @@ import { getAnalyticsSupabase as getSupabase } from "@/lib/tools/analytics/supab
 import type { EBSequenceStep } from "@/lib/tools/analytics/emailbison/types.ts";
 import { clientFieldsProblem, fillSteps, usesClientFields } from "./client-fields.ts";
 import { clientFieldValuesForCampaign } from "./client-fields-load";
+import { sentByStep } from "./step-sends.ts";
 
 /*
  * Copying a sequence between campaigns (spec §9.4).
@@ -136,6 +137,17 @@ async function fetchTargetSteps(campaignId: number): Promise<EBSequenceStep[]> {
   }
 }
 
+/** The target's steps that have sent (EmailBison refuses to delete those): paged, and a read error throws. */
+async function sentStepIds(campaignId: number): Promise<Set<number>> {
+  return new Set((await sentByStep(campaignId)).keys());
+}
+
+/** An error after which EmailBison may still have made the change (a 5xx, or no answer at all). */
+function mayHaveLanded(error: unknown): boolean {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return typeof status === "number" ? status >= 500 : true;
+}
+
 /** Builds the preview the operator confirms against. Reads only. */
 export async function planCopy(
   sourceId: number,
@@ -166,15 +178,7 @@ export async function planCopy(
    * step-stats cache already knows which steps have volume, so the preview can
    * say so before anything is touched.
    */
-  const blocked = new Set<number>();
-  if (mode === "replace" && targetSteps.length) {
-    const { data: sent } = await sb
-      .from("campaign_step_stats_daily")
-      .select("sequence_step_id, sent")
-      .eq("campaign_id", targetId)
-      .gt("sent", 0);
-    for (const row of sent ?? []) blocked.add(row.sequence_step_id);
-  }
+  const blocked = mode === "replace" && targetSteps.length ? await sentStepIds(targetId) : new Set<number>();
 
   const selected = options.includeVariants
     ? sourceSteps
@@ -236,6 +240,13 @@ export interface CopyOutcome {
   error?: string;
   /** Set when the target was left without a sequence. Loud on purpose. */
   targetLeftEmpty?: boolean;
+  /**
+   * Set when the target may now hold the old emails AND the new ones (a Replace
+   * whose delete was refused after the new ones went in), or may hold the new
+   * ones although an error came back. Never to be retried blind: a retry
+   * appends the sequence again.
+   */
+  checkFirst?: boolean;
   /** Copy dimensions carried across, when asked for (§9.4). */
   tagsCopied?: number;
 }
@@ -301,11 +312,42 @@ export async function applyCopy(
   }
 
   /*
+   * Replace cannot delete a step that has sent, and the new emails go in
+   * BEFORE the old ones are deleted — so finding that out at the delete left
+   * the campaign sending the old sequence followed by the new one. The preview
+   * says so, but it can be minutes old and Push never shows it per campaign:
+   * checked again here, before anything is written.
+   */
+  // Replacing with nothing would delete every old email until EmailBison refuses the last one.
+  if (mode === "replace" && targetSteps.length && !selected.length) {
+    return { ok: false, created: 0, deleted: 0, error: "The source has no emails to copy, so nothing was replaced." };
+  }
+  if (mode === "replace" && targetSteps.length) {
+    let sent: Set<number>;
+    try {
+      sent = await sentStepIds(targetId);
+    } catch (error) {
+      return {
+        ok: false, created: 0, deleted: 0,
+        error: `Whether this campaign's emails have sent could not be checked, so nothing was replaced. ${error instanceof Error ? error.message : ""}`.trim(),
+      };
+    }
+    const undeletable = targetSteps.filter((step) => sent.has(step.id)).length;
+    if (undeletable) {
+      return {
+        ok: false, created: 0, deleted: 0,
+        error: `Nothing was changed: ${undeletable} of this campaign's ${targetSteps.length} emails have already sent, and EmailBison refuses to delete those, so Replace cannot work here. Use Append instead.`,
+      };
+    }
+  }
+
+  /*
    * THE SNAPSHOT. Written before a single destructive call, and containing the
    * full body of every step — not a summary. After the deletes below, this row
-   * is the only place the target's previous emails still exist.
+   * is the only place the target's previous emails still exist — so a copy
+   * whose snapshot was not saved does not go ahead.
    */
-  const { data: snapshot } = await sb
+  const { data: snapshot, error: snapshotError } = await sb
     .from("campaign_audit_log")
     .insert({
       team_id: teamId,
@@ -332,8 +374,16 @@ export async function applyCopy(
     })
     .select("id")
     .single();
+  if (snapshotError || !snapshot?.id) {
+    return {
+      ok: false, created: 0, deleted: 0,
+      error: `The campaign's current emails could not be recorded in Activity first, so nothing was copied. ${snapshotError?.message ?? ""}`.trim(),
+    };
+  }
 
   let deleted = 0;
+  // How many new emails went in (null until the create call came back): the catch below must say what the campaign holds.
+  let created: number | null = null;
   try {
     /*
      * CREATE FIRST, DELETE LAST — even for Replace.
@@ -384,6 +434,7 @@ export async function applyCopy(
     if (payload.length) {
       await eb.createSequenceSteps(targetId, target?.name ?? "Sequence", payload);
     }
+    created = payload.length;
 
     if (mode === "replace") {
       // Serial, not concurrent: a partial failure should stop rather than race
@@ -543,32 +594,38 @@ export async function applyCopy(
       }
     }
 
-    if (snapshot?.id) {
-      await sb
-        .from("campaign_audit_log")
-        .update({ after_state: { created: payload.length, deleted, mode } })
-        .eq("id", snapshot.id);
-    }
+    await sb
+      .from("campaign_audit_log")
+      .update({ after_state: { created: payload.length, deleted, mode } })
+      .eq("id", snapshot.id);
 
     return { ok: true, created: payload.length, deleted, tagsCopied };
   } catch (error) {
-    const message = describeEmailBisonError(error);
-    // Deleted something and then failed to create → the target has no sequence.
-    const targetLeftEmpty = mode === "replace" && deleted > 0;
+    const raw = describeEmailBisonError(error);
+    /*
+     * Say what the campaign holds now. The new emails go in first, so a
+     * failure after that (a Replace's delete refused) leaves the old and the
+     * new together — reported as "nothing created" before, and the Push
+     * panel's Retry then appended the sequence once more. A create that came
+     * back 5xx or with no answer may have gone in all the same.
+     */
+    const leftOld = targetSteps.length - deleted;
+    const message = created !== null
+      ? `${raw} — the new emails WERE added (${created}), and ${leftOld} of the ${targetSteps.length} old ones are still there: this campaign now has both. Its previous steps are in its Activity tab. Do not run the copy again; fix the sequence by hand.`
+      : mayHaveLanded(error)
+        ? `${raw} — EmailBison may have added the new emails anyway. Look at this campaign's sequence before trying again.`
+        : raw;
+    const checkFirst = created !== null || mayHaveLanded(error);
 
-    if (snapshot?.id) {
-      await sb
-        .from("campaign_audit_log")
-        .update({
-          status: "error",
-          error: targetLeftEmpty
-            ? `${message} — ${deleted} step(s) were already deleted, so this campaign now has NO sequence. Its previous steps are in before_state on this row.`
-            : message,
-          after_state: { created: 0, deleted, mode },
-        })
-        .eq("id", snapshot.id);
-    }
+    await sb
+      .from("campaign_audit_log")
+      .update({
+        status: "error",
+        error: message,
+        after_state: { created: created ?? 0, deleted, mode, checkFirst },
+      })
+      .eq("id", snapshot.id);
 
-    return { ok: false, created: 0, deleted, error: message, targetLeftEmpty };
+    return { ok: false, created: created ?? 0, deleted, error: message, checkFirst };
   }
 }

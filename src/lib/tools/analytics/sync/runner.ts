@@ -97,20 +97,80 @@ export async function runJob(
 ): Promise<RunOutcome> {
   const startedAt = Date.now();
 
-  const { data: state } = await sb
+  const { data: state, error: stateError } = await sb
     .from("sync_state")
     .select("running_since, consecutive_failures, cursor_date, cursor_text, watermark_at")
     .eq("job_name", jobName)
     .eq("team_id", teamId)
     .maybeSingle();
 
+  // An unreadable state row is not "no lock, no failures": running anyway
+  // would skip both the overlap check and the circuit breaker. Reported as an
+  // error (logged, 500/502 to a button) without counting against the breaker.
+  if (stateError) {
+    return {
+      job: jobName,
+      status: "error",
+      durationMs: 0,
+      error: `sync_state could not be read: ${stateError.message}`,
+    };
+  }
+
+  let stale = false;
   if (state?.running_since) {
     const age = Date.now() - new Date(state.running_since).getTime();
     if (age < STALE_LOCK_MS) {
       return { job: jobName, status: "skipped", durationMs: 0, error: "already running" };
     }
+    stale = true;
     console.warn(`[cron] ${jobName}: stealing a stale lock (${Math.round(age / 1000)}s old)`);
+  }
 
+  if ((state?.consecutive_failures ?? 0) >= MAX_FAILURES) {
+    return {
+      job: jobName,
+      status: "circuit-open",
+      durationMs: 0,
+      error: `${state!.consecutive_failures} consecutive failures — reset sync_state to retry`,
+    };
+  }
+
+  /*
+   * Take the lock with a CONDITIONAL write. Reading the row and then upserting
+   * it left a window in which two callers (the scheduler, the Sync button, a
+   * second container during a deploy) both read "not running" and both ran.
+   * Now only the caller whose write still sees the lock as it was read gets
+   * the row back; the other is told "already running".
+   */
+  const lockedAt = new Date().toISOString();
+  const claim = !state
+    ? sb
+        .from("sync_state")
+        .upsert(
+          { job_name: jobName, team_id: teamId, running_since: lockedAt, last_run_at: lockedAt },
+          { onConflict: "job_name,team_id", ignoreDuplicates: true },
+        )
+        .select("job_name")
+    : (() => {
+        const q = sb
+          .from("sync_state")
+          .update({ running_since: lockedAt, last_run_at: lockedAt })
+          .eq("job_name", jobName)
+          .eq("team_id", teamId);
+        return (state.running_since
+          ? q.eq("running_since", state.running_since)
+          : q.is("running_since", null)
+        ).select("job_name");
+      })();
+  const { data: claimed, error: claimError } = await claim;
+  if (claimError) {
+    return { job: jobName, status: "error", durationMs: 0, error: `lock not taken: ${claimError.message}` };
+  }
+  if (!claimed?.length) {
+    return { job: jobName, status: "skipped", durationMs: 0, error: "already running" };
+  }
+
+  if (stale) {
     /*
      * Reap the run the dead process left open.
      *
@@ -131,25 +191,6 @@ export async function runJob(
       .eq("team_id", teamId)
       .is("finished_at", null);
   }
-
-  if ((state?.consecutive_failures ?? 0) >= MAX_FAILURES) {
-    return {
-      job: jobName,
-      status: "circuit-open",
-      durationMs: 0,
-      error: `${state!.consecutive_failures} consecutive failures — reset sync_state to retry`,
-    };
-  }
-
-  await sb.from("sync_state").upsert(
-    {
-      job_name: jobName,
-      team_id: teamId,
-      running_since: new Date().toISOString(),
-      last_run_at: new Date().toISOString(),
-    },
-    { onConflict: "job_name,team_id" },
-  );
 
   const { data: run } = await sb
     .from("sync_runs")
@@ -173,7 +214,9 @@ export async function runJob(
         consecutive_failures: 0,
         last_error: null,
         ...(result.watermark ? { watermark_at: result.watermark } : {}),
-      }).eq("job_name", jobName).eq("team_id", teamId),
+        // Only our own lock: a run that outlived the stale timeout must not
+        // release the lock the run that stole it now holds.
+      }).eq("job_name", jobName).eq("team_id", teamId).eq("running_since", lockedAt),
       run?.id
         ? sb.from("sync_runs").update({
             finished_at: new Date().toISOString(),
@@ -198,7 +241,7 @@ export async function runJob(
         running_since: null,
         last_error: message,
         consecutive_failures: (state?.consecutive_failures ?? 0) + 1,
-      }).eq("job_name", jobName).eq("team_id", teamId),
+      }).eq("job_name", jobName).eq("team_id", teamId).eq("running_since", lockedAt),
       run?.id
         ? sb.from("sync_runs").update({
             finished_at: new Date().toISOString(),

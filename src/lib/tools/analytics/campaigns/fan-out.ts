@@ -210,12 +210,25 @@ export async function fanOutToClients(
       synced_at: new Date().toISOString(),
     }));
 
+  /*
+   * A failed cache write is NOT thrown: the campaigns exist in EmailBison by
+   * now, and throwing answered a bare 500 with no ids, no pins and no audit —
+   * and a retry made every campaign again (audit 23 Nov, M7). Each one says
+   * what was not done instead; the next campaign sync caches it, and the pin
+   * (which needs the cached row) is left for a person, as the note says.
+   */
+  let cached = true;
   if (createdRows.length) {
     const { error } = await sb.from("campaigns").upsert(createdRows, { onConflict: "id" });
-    if (error) throw new Error(`caching new campaigns: ${error.message}`);
+    if (error) {
+      cached = false;
+      for (const t of summary.targets) {
+        if (t.ok) t.error = `Created in EmailBison, but not yet in Campaign Analytics (${error.message}), so it is not linked to ${t.clientName} — link it once the next sync shows it. Do not create it again.`;
+      }
+    }
   }
 
-  if (mappings.length) {
+  if (cached && mappings.length) {
     const { error } = await sb
       .from("campaign_clients")
       .upsert(mappings, { onConflict: "campaign_id" });

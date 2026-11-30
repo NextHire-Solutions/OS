@@ -167,7 +167,8 @@ export async function POST(
         // 500 rather than 502 when the target was left without a sequence: this
         // is not "the upstream said no", it is "we broke something and it needs
         // a human". The response says so and points at the Activity tab.
-        status: outcome.targetLeftEmpty ? 500 : 502,
+        // The same for a campaign that may now hold the old emails and the new ones (checkFirst).
+        status: outcome.targetLeftEmpty || outcome.checkFirst ? 500 : 502,
       });
     }
 

@@ -3,6 +3,7 @@ import { createInstantlyClient } from "@/lib/tools/analytics/instantly/client.ts
 import { getAnalyticsSupabase as getSupabase } from "@/lib/tools/analytics/supabase";
 
 import { stepPermissions, type RuleStep, type StepPermission } from "./sequence-rules.ts";
+import { sentByStep } from "./step-sends.ts";
 
 /*
  * The campaign's sequence as the PLATFORM has it right now, with what each
@@ -27,15 +28,12 @@ type InSeq = Array<{ steps?: Array<{ delay?: number; delay_unit?: string; type?:
 
 async function liveEmailBison(campaignId: number) {
   const eb = createEmailBisonClient();
-  const [camp, seq, stats] = await Promise.all([
+  // Sends per step: paged, and a read error throws — read as "none sent", every sent step was offered Delete.
+  const [camp, seq, sent] = await Promise.all([
     eb.getCampaign(campaignId),
     eb.getCampaignSequenceSteps(campaignId).catch(() => null),
-    getSupabase().from("campaign_step_stats_daily").select("sequence_step_id, sent").eq("campaign_id", campaignId),
+    sentByStep(campaignId),
   ]);
-  const sent = new Map<number, number>();
-  for (const r of (stats.data ?? []) as { sequence_step_id: number; sent: number | null }[]) {
-    sent.set(r.sequence_step_id, (sent.get(r.sequence_step_id) ?? 0) + (r.sent ?? 0));
-  }
   const raw = ((seq?.data as { sequence_steps?: EbStep[] } | undefined)?.sequence_steps ?? []) as EbStep[];
   const steps: (RuleStep & { order: number; subject: string })[] = raw.map((s) => ({
     key: String(s.id), isVariant: Boolean(s.variant), parentKey: s.variant && s.variant_from_step_id ? String(s.variant_from_step_id) : null,

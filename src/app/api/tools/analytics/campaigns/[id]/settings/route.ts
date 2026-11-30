@@ -42,7 +42,12 @@ export async function PATCH(
   }
 
   const teamId = TEAM_ID();
-  const before = await readSettings(campaignId, teamId);
+  let before;
+  try {
+    before = await readSettings(campaignId, teamId);
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502 });
+  }
   if (!before) {
     return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
   }

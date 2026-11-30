@@ -16,9 +16,23 @@ export { crossFieldError, planSettings, Settings, type SettingsBefore, type Sett
  * is the only record of what the daily send limit was before someone changed it.
  */
 
-/** The campaign's settings as the cache holds them, or null for an unknown campaign. */
-export async function readSettings(campaignId: number, teamId: number): Promise<SettingsBefore | null> {
-  const { data } = await getAnalyticsSupabase()
+/*
+ * The campaign's settings AS EMAILBISON HAS THEM NOW, or null for a campaign the cache doesn't know.
+ *
+ * The cache is up to 30 minutes old. Diffing against it said "No values differed" for a value someone had just changed
+ * in EmailBison, and — worse — the limit pair travels together (settings-rules.ts), so changing one limit re-sent the
+ * CACHED other one and put back an older value set in EmailBison since (audit 23 Nov, M8; the connector's
+ * campaign_limits does the same). So the cached row says the campaign is known, and EmailBison's own values win.
+ * EmailBison unreadable → throws: nothing is diffed against a guess.
+ */
+const SETTING_KEYS = Object.keys(COLUMN_OF);
+
+export async function readSettings(
+  campaignId: number,
+  teamId: number,
+  live: (id: number) => Promise<Record<string, unknown>> = async (id) => (await createEmailBisonClient().getCampaign(id)) as unknown as Record<string, unknown>,
+): Promise<SettingsBefore | null> {
+  const { data, error } = await getAnalyticsSupabase()
     .from("campaigns")
     .select(
       "id, name, max_emails_per_day, max_new_leads_per_day, plain_text, open_tracking, can_unsubscribe, include_auto_replies_in_stats, sequence_prioritization",
@@ -26,7 +40,16 @@ export async function readSettings(campaignId: number, teamId: number): Promise<
     .eq("id", campaignId)
     .eq("team_id", teamId)
     .maybeSingle();
-  return (data as SettingsBefore | null) ?? null;
+  if (error) throw new Error(`campaigns: ${error.message}`);
+  if (!data) return null;
+  let now: Record<string, unknown>;
+  try {
+    now = await live(campaignId);
+  } catch (e) {
+    throw new Error(`EmailBison's current settings for this campaign could not be read, so nothing was changed. ${describeEmailBisonError(e)}`);
+  }
+  const fresh = Object.fromEntries(SETTING_KEYS.filter((k) => now?.[k] !== undefined).map((k) => [k, now[k]]));
+  return { ...(data as SettingsBefore), ...fresh };
 }
 
 export type SettingsOutcome = { ok: true; changed: Record<string, unknown> } | { ok: false; error: string };

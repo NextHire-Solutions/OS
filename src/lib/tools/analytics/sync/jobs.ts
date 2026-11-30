@@ -89,12 +89,40 @@ export async function chunkUpsert(
   }
 }
 
+/*
+ * Every row a filtered read matches, a page at a time, in a stable order.
+ *
+ * PostgREST stops an unpaged select at 1,000 rows WITHOUT saying so. The
+ * campaigns table holds over 1,200 rows (most of them deleted), so a single
+ * read silently left about 200 campaigns out of every per-campaign sweep —
+ * steps, day stats, series, replies and sends were never synced for them.
+ * A read that fails throws: an empty list would read as "no campaigns".
+ */
+async function allRows<T>(
+  table: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...(data ?? []));
+    if (!data || data.length < 1000) return out;
+  }
+}
+
+/** The team's campaigns EmailBison still has — all of them, paged. */
 async function scopedCampaigns(teamId: number) {
-  const { data } = await getSupabase()
-    .from("campaigns")
-    .select("id, name, eb_updated_at")
-    .eq("team_id", teamId);
-  return data ?? [];
+  const sb = getSupabase();
+  return allRows<{ id: number; name: string; eb_updated_at: string | null }>("campaigns", (from, to) =>
+    sb
+      .from("campaigns")
+      .select("id, name, eb_updated_at")
+      .eq("team_id", teamId)
+      .is("deleted_at", null)
+      .order("id")
+      .range(from, to),
+  );
 }
 
 // --- entities: campaigns, clients, and the campaign→client mapping ----------
@@ -199,10 +227,17 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
     }
   }
 
-  const { data: clientDetail } = await sb
+  /*
+   * Both reads below are CHECKED. Read as "none" after an error, the client
+   * list unassigned every campaign until the next run (and the Prospects sync,
+   * seeing a client with no campaigns, could make it a new one), and the pin
+   * list rewrote every hand pin as an automatic match by name — permanently.
+   */
+  const { data: clientDetail, error: clientsError } = await sb
     .from("clients")
     .select("id, name, aliases, match_mode")
     .eq("team_id", teamId);
+  if (clientsError) throw new Error(`clients: ${clientsError.message}`);
 
   const matchable = (clientDetail ?? []).map((c) => ({
     id: c.id,
@@ -211,12 +246,17 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
     matchMode: c.match_mode as "contains" | "prefix" | "exact",
   }));
 
-  // Manual pins are never recomputed — a human decided those.
-  const { data: pinned } = await sb
-    .from("campaign_clients")
-    .select("campaign_id")
-    .eq("match_method", "manual");
-  const pinnedIds = new Set((pinned ?? []).map((p) => p.campaign_id));
+  // Manual pins are never recomputed — a human decided those. Paged: a pin
+  // past row 1,000 would be overwritten as if it were not there.
+  const pinned = await allRows<{ campaign_id: number }>("campaign_clients", (from, to) =>
+    sb
+      .from("campaign_clients")
+      .select("campaign_id")
+      .eq("match_method", "manual")
+      .order("campaign_id")
+      .range(from, to),
+  );
+  const pinnedIds = new Set(pinned.map((p) => p.campaign_id));
 
   const mappings = campaigns
     .filter((c) => !pinnedIds.has(c.id))
@@ -266,14 +306,35 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
    * flag would permanently hide a live campaign over a transient blip.
    */
   const liveIds = campaigns.map((c) => c.id);
+
+  /*
+   * THE GUARD (as the inbox sync's, reconcile.ts). The EmailBison walk returns
+   * what it got so far, with only a console warning, when a cursor stops
+   * advancing. A list far shorter than what we show is a cut-short walk, not
+   * a mass deletion: marking the rest deleted would drop them from the
+   * Campaigns list, actions, and the Prospects sync's campaign lookups.
+   */
+  const { count: shown, error: shownError } = await sb
+    .from("campaigns")
+    .select("id", { count: "exact", head: true })
+    .eq("team_id", teamId)
+    .is("deleted_at", null);
+  const suspicious = !!shownError || shown == null || !liveIds.length || liveIds.length < shown * 0.5;
+  if (suspicious) {
+    console.warn(
+      `[sync] entities: EmailBison listed ${liveIds.length} campaigns against ${shownError ? "an unreadable count" : shown} shown — nothing marked deleted`,
+    );
+  }
   const [gone, back] = await Promise.all([
-    sb
-      .from("campaigns")
-      .update({ deleted_at: new Date().toISOString() })
-      .eq("team_id", teamId)
-      .is("deleted_at", null)
-      .not("id", "in", `(${liveIds.join(",")})`)
-      .select("id"),
+    suspicious
+      ? Promise.resolve({ data: [] as Array<{ id: number }> })
+      : sb
+          .from("campaigns")
+          .update({ deleted_at: new Date().toISOString() })
+          .eq("team_id", teamId)
+          .is("deleted_at", null)
+          .not("id", "in", `(${liveIds.join(",")})`)
+          .select("id"),
     sb
       .from("campaigns")
       .update({ deleted_at: null })
@@ -294,6 +355,7 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
       excluded: mappings.filter((m) => m.excluded).length,
       markedDeleted: gone.data?.length ?? 0,
       restored: back.data?.length ?? 0,
+      ...(suspicious ? { deleteSkipped: "listed under half of the campaigns shown" } : {}),
     },
   };
 };
@@ -1102,11 +1164,14 @@ export const syncOutcomeAttribution: JobFn = async ({ teamId }): Promise<JobResu
    * from the feed and is untouched by any of this — it simply stops being
    * credited to a campaign we cannot actually prove.
    */
-  const { data: ownerRows } = await sb
-    .from("campaign_clients")
-    .select("campaign_id, client_id");
+  // Paged and checked: a campaign past row 1,000 (or every one, on a read
+  // error) read as "no owner", and its outcomes were stamped client_mismatch
+  // — resolved rows are never revisited, so those closings were lost for good.
+  const ownerRows = await allRows<{ campaign_id: number; client_id: string | null }>("campaign_clients", (from, to) =>
+    sb.from("campaign_clients").select("campaign_id, client_id").order("campaign_id").range(from, to),
+  );
   const campaignOwner = new Map<number, string | null>(
-    (ownerRows ?? []).map((r) => [r.campaign_id, r.client_id]),
+    ownerRows.map((r) => [r.campaign_id, r.client_id]),
   );
 
   const updates: Array<{ id: string; campaignId: number | null; how: string }> = [];
@@ -1516,11 +1581,19 @@ export function makeCampaignLeadsJob(windowDays: number | null, pageBudget: numb
     const sb = getSupabase();
 
     const campaigns = await scopedCampaigns(teamId);
-    const { data: cursors } = await sb
-      .from("campaign_send_sync")
-      .select("campaign_id, backfill_cursor, backfilled_at")
-      .eq("team_id", teamId);
-    const stateBy = new Map((cursors ?? []).map((c) => [c.campaign_id, c]));
+    // Paged and checked: a cursor row left out reads as "never backfilled", and
+    // that campaign's whole history (1,239 pages for one) is walked again.
+    const cursors = await allRows<{ campaign_id: number; backfill_cursor: string | null; backfilled_at: string | null }>(
+      "campaign_send_sync",
+      (from, to) =>
+        sb
+          .from("campaign_send_sync")
+          .select("campaign_id, backfill_cursor, backfilled_at")
+          .eq("team_id", teamId)
+          .order("campaign_id")
+          .range(from, to),
+    );
+    const stateBy = new Map(cursors.map((c) => [c.campaign_id, c]));
 
     const since = windowDays == null ? null : isoDaysAgo(windowDays);
 
@@ -1572,13 +1645,21 @@ export function makeCampaignLeadsJob(windowDays: number | null, pageBudget: numb
       const dayStatsFresh = Date.now() - lastSuccess < 12 * 3600_000;
 
       if (dayStatsFresh) {
-        const { data: active } = await sb
-          .from("campaign_day_stats")
-          .select("campaign_id")
-          .eq("team_id", teamId)
-          .gte("stat_date", since)
-          .gt("emails_sent", 0);
-        recentlyActive = new Set((active ?? []).map((r) => r.campaign_id));
+        // One row per campaign per day: the 7-day window passes 1,000 rows at
+        // ~143 sending campaigns, and a campaign left out here is skipped as
+        // "quiet". Paged, and a failed read throws rather than skip them all.
+        const active = await allRows<{ campaign_id: number }>("campaign_day_stats", (from, to) =>
+          sb
+            .from("campaign_day_stats")
+            .select("campaign_id")
+            .eq("team_id", teamId)
+            .gte("stat_date", since)
+            .gt("emails_sent", 0)
+            .order("campaign_id")
+            .order("stat_date")
+            .range(from, to),
+        );
+        recentlyActive = new Set(active.map((r) => r.campaign_id));
 
         /*
          * A SECOND, INDEPENDENT REASON TO INCLUDE A CAMPAIGN (090).

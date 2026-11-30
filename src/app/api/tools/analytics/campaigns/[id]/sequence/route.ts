@@ -9,6 +9,7 @@ import { createInstantlyClient } from "@/lib/tools/analytics/instantly/client.ts
 import { platformOfId } from "@/lib/tools/analytics/campaigns/campaign-id.ts";
 import { clientFieldsProblem, fillSteps, usesClientFields } from "@/lib/tools/analytics/campaigns/client-fields.ts";
 import { clientFieldValuesForCampaign } from "@/lib/tools/analytics/campaigns/client-fields-load";
+import { sentByStep } from "@/lib/tools/analytics/campaigns/step-sends.ts";
 
 /*
  * Saving an edited sequence (spec §9.3).
@@ -193,12 +194,16 @@ export async function PUT(
    * step, and here is why" — before anything is written.
    */
   if (removed.length) {
-    const { data: sent } = await sb
-      .from("campaign_step_stats_daily")
-      .select("sequence_step_id")
-      .eq("campaign_id", campaignId)
-      .gt("sent", 0);
-    const hasVolume = new Set((sent ?? []).map((r) => r.sequence_step_id));
+    // Paged, and a read error refuses: read as "none sent", the deletes ran and EmailBison refused one half way.
+    let hasVolume: Set<number>;
+    try {
+      hasVolume = new Set((await sentByStep(campaignId)).keys());
+    } catch (error) {
+      return NextResponse.json(
+        { error: `Which steps have sent could not be checked, so nothing was saved. ${error instanceof Error ? error.message : ""}`.trim() },
+        { status: 502 },
+      );
+    }
     const blocked = removed.filter((s) => hasVolume.has(s.id));
 
     if (blocked.length) {
