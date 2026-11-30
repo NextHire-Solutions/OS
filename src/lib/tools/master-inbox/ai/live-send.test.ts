@@ -618,6 +618,31 @@ test("a precondition the route would refuse stops the thread: nothing to reply t
   assert.equal(s.state.stopReason, "send_failed");
 });
 
+test("AUDIT 30 Nov: two runs that read the same state (a redelivered webhook, the release job) send ONCE", { skip }, async () => {
+  const { thread, lead } = seed("emailbison");
+  const [agent] = await engine!.loadAgents(WORKSPACE);
+  const draft = pendingDraft(id(thread), agent.id, ORDINARY_DRAFT);
+  const run = () => engine!.attemptLiveSend({
+    agent, workspaceId: WORKSPACE, threadId: id(thread), draftId: id(draft), body: ORDINARY_DRAFT,
+    subject: "Re: Quick question about your team", toEmail: lead.email as string, lastInboundText: "Sure, let's talk.",
+    isHandover: false, cc: [], leadName: "Jane Doe", state: null, now: NOW,
+  });
+  const results = await Promise.all([run(), run()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ["held", "sent"]);
+  assert.equal((results.find((r) => r.status === "held") as { reason: string }).reason, "already_sending");
+  assert.equal(sendCalls().length, 1, "one email to the lead");
+  const s = (await engine!.loadThreadState(id(thread), agent.id)) as { state: StoredThreadState };
+  assert.deepEqual([s.state.sendsAttempted, s.state.sendsMade, s.state.holdReason], [1, 1, null], "the loser wrote nothing");
+
+  // The next turn of the conversation, read after the first send, still sends.
+  const again = await engine!.attemptLiveSend({
+    agent, workspaceId: WORKSPACE, threadId: id(thread), draftId: id(pendingDraft(id(thread), agent.id, ORDINARY_DRAFT)), body: ORDINARY_DRAFT,
+    subject: "Re: Quick question about your team", toEmail: lead.email as string, lastInboundText: "Thursday works.",
+    isHandover: false, cc: [], leadName: "Jane Doe", state: s.state, now: NOW,
+  });
+  assert.equal(again.status, "sent");
+});
+
 test("nothing left the process: no request reached any host but the fakes", { skip }, () => {
   assert.deepEqual(db.blocked, []);
   assert.ok(db.providerCalls.every((c) => c.url.startsWith("http://emailbison.test/") || c.url.startsWith("http://instantly.test/")));
