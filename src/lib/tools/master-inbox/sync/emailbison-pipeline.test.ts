@@ -84,3 +84,33 @@ test("the reply agent is handed the sender mailbox's name (ourName), as in the s
   await settle(() => agentCalls.length > 0);
   assert.deepEqual(agentCalls, [[WS, thread, { ourName: "Nicole Collins" }]]);
 });
+
+test("every page of our sender addresses is read: an introduction from inbox #900 stays OURS; the list is kept for the next reply", async () => {
+  seed();
+  await handleEmailBisonEvent(envelope(REPLY));
+  await settle(() => agentCalls.length > 0);
+  assert.equal(Math.max(...senderPageCalls), 61, "all 60 pages, then the empty one");
+  assert.equal(msg(`eb:reply:${INTRO.id}`)!.direction, "outbound", "Nicole's introduction is still ours");
+  assert.equal(msg(`eb:reply:${REPLY.id}`)!.direction, "inbound");
+
+  const before = senderPageCalls.length;
+  agentCalls.length = 0;
+  await handleEmailBisonEvent(envelope({ ...REPLY, id: 2553999 }));
+  await settle(() => agentCalls.length > 0);
+  assert.equal(senderPageCalls.length, before, "the next reply reuses the list instead of 61 more calls");
+});
+
+test("with the sender list unreadable (429), a stored outbound email is never rewritten as the lead's", async () => {
+  seed();
+  senderPagesFail = true;
+  await handleEmailBisonEvent(envelope(REPLY));
+  await settle(() => agentCalls.length > 0);
+  assert.equal(msg(`eb:reply:${INTRO.id}`)!.direction, "outbound");
+  // A cut-short walk is not kept: the next reply walks again.
+  senderPagesFail = false;
+  const before = senderPageCalls.length;
+  agentCalls.length = 0;
+  await handleEmailBisonEvent(envelope({ ...REPLY, id: 2554001 }));
+  await settle(() => agentCalls.length > 0);
+  assert.ok(senderPageCalls.length > before, "walked again");
+});

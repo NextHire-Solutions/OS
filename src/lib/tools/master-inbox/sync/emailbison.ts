@@ -261,7 +261,7 @@ export async function upsertMessage(input: MessageUpsertInput): Promise<void> {
 
   const { data: existing } = await supabase
     .from("messages")
-    .select("id")
+    .select("id, direction")
     .eq("workspace_id", ctx.workspaceId)
     .eq("external_message_id", externalMessageId)
     .maybeSingle();
@@ -275,6 +275,15 @@ export async function upsertMessage(input: MessageUpsertInput): Promise<void> {
     const { raw_payload: _drop, thread_id: _stays, ...preserveable } = row;
     void _drop;
     void _stays;
+    // Nor ever "outbound" back to "inbound" (audit, 30 Nov): only our own send (or a sender list that knew the address)
+    // writes outbound, so an inbound verdict on such a row only means the sender list missed one of our inboxes —
+    // which turned Nicole's introduction into the lead's words and undid the 29 Oct home-thread filing.
+    if ((existing as { direction?: string | null }).direction === "outbound" && preserveable.direction === "inbound") {
+      const { direction: _kept, ...rest } = preserveable;
+      void _kept;
+      await supabase.from("messages").update(rest).eq("workspace_id", ctx.workspaceId).eq("id", existing.id);
+      return;
+    }
     await supabase
       .from("messages")
       .update(preserveable)
@@ -284,6 +293,60 @@ export async function upsertMessage(input: MessageUpsertInput): Promise<void> {
     const { error } = await supabase.from("messages").insert(row);
     if (error) console.error("[emailbison] message insert failed", error);
   }
+}
+
+/*
+ * OUR sender addresses, per EmailBison team: sender_email_id -> address. Every page, not the first 50 (audit, 30 Nov):
+ * pages are a fixed 15 rows, so the old 50-page stop knew 750 of ~3,000 inboxes, and a message we sent from any other
+ * inbox — Nicole's introduction among them — was classified as the LEAD's and rewritten "inbound" by every backfill.
+ * The walk (up to 200 calls) is kept for a while per process and shared by concurrent webhooks instead of being
+ * repeated on every reply. A walk cut short (a 429, an error) is used once but never kept: a short list is what
+ * misfiles our own mail. EmailBison stops page-number paging at 1,000 pages.
+ */
+const SENDER_LIST_TTL_MS = 30 * 60_000;
+const SENDER_LIST_MAX_PAGES = 1000;
+const senderLists = new Map<string, { at: number; map: Map<number, string> }>();
+const senderWalks = new Map<string, Promise<Map<number, string>>>();
+
+/** Forget the kept sender lists (tests; a re-homed inbox shows up on the next walk anyway). */
+export function forgetSenderAddresses(): void {
+  senderLists.clear();
+  senderWalks.clear();
+}
+
+async function ourSenderEmails(
+  client: ReturnType<typeof createEmailBisonClient>,
+  ebTeamId: number | undefined,
+): Promise<Map<number, string>> {
+  const key = String(ebTeamId ?? "default");
+  const kept = senderLists.get(key);
+  if (kept && Date.now() - kept.at < SENDER_LIST_TTL_MS) return kept.map;
+  const running = senderWalks.get(key);
+  if (running) return running;
+  const walk = (async () => {
+    const map = new Map<number, string>();
+    let complete = false;
+    for (let page = 1; page <= SENDER_LIST_MAX_PAGES; page++) {
+      try {
+        const rows = (await client.listSenderEmails(page)).data ?? [];
+        if (rows.length === 0) {
+          complete = true;
+          break;
+        }
+        for (const se of rows) {
+          if (se.id && se.email) map.set(se.id, se.email);
+        }
+      } catch (err) {
+        console.error("[emailbison] listSenderEmails page", page, "failed", err);
+        break;
+      }
+    }
+    if (complete) senderLists.set(key, { at: Date.now(), map });
+    else if (kept) for (const [id, email] of kept.map) if (!map.has(id)) map.set(id, email);
+    return map;
+  })().finally(() => senderWalks.delete(key));
+  senderWalks.set(key, walk);
+  return walk;
 }
 
 // Backfills the full conversation context once an inbound reply has been
@@ -328,32 +391,10 @@ async function backfillConversation(
     }
   }
 
-  // Build sender_email_id -> email map so outbound messages always carry the
-  // address they were sent from. EmailBison paginates sender-emails — if the
-  // workspace has more than one page's worth, we miss IDs on later pages and
-  // outbound rows end up with sender=null. Walk every page until we get an
-  // empty response. Pre-seed with the webhook's sender_email so we have at
-  // least one guaranteed entry even if pagination fails entirely.
-  const senderEmailMap = new Map<number, string>();
+  // sender_email_id -> email for every one of OUR sender addresses (ourSenderEmails), pre-seeded with the webhook's
+  // own sender so there is at least one entry even if the walk fails. It says which conversation messages are ours.
+  const senderEmailMap = new Map<number, string>(await ourSenderEmails(client, ebTeamId));
   if (seedSender) senderEmailMap.set(seedSender.id, seedSender.email);
-  let page = 1;
-  while (true) {
-    try {
-      const res = await client.listSenderEmails(page);
-      const rows = res.data ?? [];
-      if (rows.length === 0) break;
-      for (const se of rows) {
-        if (se.id && se.email) senderEmailMap.set(se.id, se.email);
-      }
-      // Safety stop — never paginate past a sensible bound. EmailBison
-      // accounts shouldn't have thousands of sender emails per workspace.
-      if (page >= 50) break;
-      page++;
-    } catch (err) {
-      console.error("[emailbison] listSenderEmails page", page, "failed", err);
-      break;
-    }
-  }
   if (senderEmailMap.size === 0) {
     console.warn("[emailbison] sender_email map is empty — outbound sender lookups will fail");
   }
