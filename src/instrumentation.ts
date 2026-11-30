@@ -156,10 +156,19 @@ export async function register() {
    * that client's subscription within a few minutes, even if nobody opens
    * the record. Reads Stripe only; links a subscription only once it is paid.
    */
+  // Railway only, like every other writer here: settling edits the client's record in every tool, and a local server
+  // pointed at the live database must not (audit J7). A slow pass is never overlapped by the next.
+  let settleRunning = false;
   const settleLinks = async () => {
-    if (!process.env.MASTER_INBOX_SUPABASE_URL) return;
-    const { settle } = await import("./lib/clients/payment-links");
-    await settle();
+    if (settleRunning) return;
+    if (!process.env.MASTER_INBOX_SUPABASE_URL || !(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT)) return;
+    settleRunning = true;
+    try {
+      const { settle } = await import("./lib/clients/payment-links");
+      await settle();
+    } finally {
+      settleRunning = false;
+    }
   };
   setInterval(() => { settleLinks().catch(() => { /* best effort */ }); }, 180_000).unref?.();
 
