@@ -73,6 +73,12 @@ const STAGES = STAGE_ORDER as [PipelineStage, ...PipelineStage[]];
 const id = z.string().uuid();
 // "Select all" on a long list: up to 5,000 at once, written in chunks (eachChunk).
 const ids = z.array(id).min(1).max(5000);
+/*
+ * Removing from My Agents or the DNC List: "Select all N" has no limit (24 Nov, the client and Sankalp — "By select all
+ * it should select all agents"), and since Market moves have none either, these lists can pass 5,000; a Select all
+ * then Remove was refused whole with a validation message. Still written in parts (eachChunk / inParts).
+ */
+const listIds = z.array(id).min(1).max(200_000);
 const text = (max: number) => z.string().trim().max(max);
 const optional = (max: number) => text(max).nullable().optional().transform((v) => (v ? v : null));
 const email = z.string().trim().email().max(200);
@@ -164,7 +170,7 @@ export const demoAction = z.preprocess(noNul, z.discriminatedUnion("type", [
   z.object({ type: z.literal("agent.add"), name: text(160).min(1), email: optionalEmail, phone: optional(40), license: optional(80) }),
   z.object({ type: z.literal("agent.edit"), id, name: text(160).min(1), email: optionalEmail, phone: optional(40), license: optional(80) }),
   // `bulk`: sent by the "Delete selected" button — the current portal's bulk delete, whatever the count (it posts nothing to Slack; one row's own delete does).
-  z.object({ type: z.literal("agent.delete"), ids, bulk: z.boolean().optional() }),
+  z.object({ type: z.literal("agent.delete"), ids: listIds, bulk: z.boolean().optional() }),
   z.object({
     type: z.literal("dnc.add"),
     kind: z.enum(["agent", "company"]),
@@ -176,7 +182,7 @@ export const demoAction = z.preprocess(noNul, z.discriminatedUnion("type", [
     notes: optional(2000),
   }),
   z.object({ type: z.literal("dnc.edit"), id, name: text(160).min(1), email: optionalEmail, phone: optional(40), brokerage: optional(160), domain: optional(255), notes: optional(2000) }),
-  z.object({ type: z.literal("dnc.delete"), ids, bulk: z.boolean().optional() }),
+  z.object({ type: z.literal("dnc.delete"), ids: listIds, bulk: z.boolean().optional() }),
   z.object({ type: z.literal("team.add"), name: text(120).min(1), email, title: optional(120), phone: optional(40) }),
   z.object({ type: z.literal("team.edit"), id, name: text(120).min(1), email, title: optional(120), phone: optional(40) }),
   z.object({ type: z.literal("team.active"), id, active: z.boolean() }),

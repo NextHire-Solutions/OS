@@ -343,6 +343,20 @@ test("Delete: one or several, this portal's only", { skip }, async () => {
   assert.ok(rowOf("client_pipeline_entries", s.theirsEntry.id));
 });
 
+test("Select all, then Remove, on a My Agents or DNC List past 5,000 rows: every one taken off, this portal's only (24 Nov: no limit)", { skip }, async () => {
+  seed();
+  const mine = fake.seed("client_agents", [
+    ...Array.from({ length: 6000 }, (_, i) => ({ client_id: PORTAL, name: `Listed ${i}`, email: null })),
+    { client_id: OTHER, name: "Their Agent", email: "their.agent@x.test" },
+  ]);
+  okResult(await run({ type: "agent.delete", ids: mine.filter((r) => r.client_id === PORTAL).map((r) => r.id), bulk: true }));
+  assert.equal(fake.rows("client_agents").filter((r) => r.client_id === PORTAL).length, 0, "all 6,000 off My Agents");
+  assert.equal(fake.rows("client_agents").filter((r) => r.client_id === OTHER).length, 1, "another portal's untouched");
+  const dnc = fake.seed("client_dnc_entries", Array.from({ length: 5200 }, (_, i) => ({ client_id: PORTAL, kind: "agent", name: `Dnc ${i}`, email: null, domain: null, dedup_key: `null:${i}` })));
+  okResult(await run({ type: "dnc.delete", ids: dnc.map((r) => r.id), bulk: true }));
+  assert.equal(fake.rows("client_dnc_entries").filter((r) => r.client_id === PORTAL).length, 0, "all 5,200 off the DNC List");
+});
+
 test("Notes: on this portal's agents only, posted to Slack as the current portal does", { skip }, async () => {
   const s = seed();
   const r = await run({ type: "note.add", entry: s.mineEntry.id, body: "Called — interested." });
