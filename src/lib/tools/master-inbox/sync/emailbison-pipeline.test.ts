@@ -125,3 +125,14 @@ test("the lead's From display name is stored (webhook and conversation backfill)
   assert.equal(msg(`eb:reply:${OLDER.id}`)!.sender_name, "Jeff H.");
   assert.equal(msg(`eb:reply:${INTRO.id}`)!.sender_name, undefined, "never on our own email");
 });
+
+test("the lead's next reply keeps the phones, emails and Preferred choices staff added (custom_fields merged)", async () => {
+  seed();
+  const lead = db.rows("leads")[0];
+  lead.custom_fields = { phone: "305-555-0100", phones: ["305-555-0100", "305-555-0199"], preferred_phone: "305-555-0199", preferred_email: "jeff.h@gmail.com" };
+  await handleEmailBisonEvent({ ...envelope(REPLY), data: { ...envelope(REPLY).data, lead: { ...LEAD, custom_variables: [{ name: "phone", value: "305-555-0111" }, { name: "office city", value: "Tujunga" }] } } });
+  await settle(() => agentCalls.length > 0);
+  assert.deepEqual(db.rows("leads")[0].custom_fields, {
+    phone: "305-555-0111", phones: ["305-555-0100", "305-555-0199"], preferred_phone: "305-555-0199", preferred_email: "jeff.h@gmail.com", "office city": "Tujunga",
+  });
+});

@@ -121,16 +121,21 @@ export async function upsertLead(ctx: SyncContext, lead: EmailBisonLead): Promis
 
   const { data: existing } = await supabase
     .from("leads")
-    .select("id")
+    .select("id, custom_fields")
     .eq("workspace_id", ctx.workspaceId)
     .eq("emailbison_lead_id", String(lead.id))
     .maybeSingle();
 
   if (existing) {
+    // custom_fields MERGED, as the Instantly sync does (audit, 30 Nov): EmailBison sends only its campaign variables, so
+    // overwriting wiped what staff added in the Prospect panel — phones, emails and the Preferred choices — on the
+    // lead's next reply (an auto-reply included). EmailBison's own keys still take its newest values.
+    const kept = (existing as { custom_fields?: Record<string, unknown> | null }).custom_fields ?? {};
     await supabase
       .from("leads")
       .update({
         ...fields,
+        custom_fields: { ...kept, ...fields.custom_fields },
         last_activity_at: now,
       })
       .eq("workspace_id", ctx.workspaceId)
