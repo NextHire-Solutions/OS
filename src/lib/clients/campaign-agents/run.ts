@@ -112,9 +112,15 @@ export async function loadClientLists(osClientId: string): Promise<ClientLists> 
       else if (personKey(x.name).length >= 5) out.names.add(personKey(x.name));
     }
     for (const d of dnc.filter((x) => x.kind === "company")) { const dom = lower(d.domain).replace(/^@/, ""); if (dom) out.domains.add(dom); }
-    const { data: hidden, error } = await mi.from("os_market_dnc_emails").select("email").eq("client_id", p);
-    if (error && !missingTable(error)) throw new Error(`os_market_dnc_emails: ${error.message}`);
-    for (const h of (hidden ?? []) as Array<{ email: string }>) if (lower(h.email)) out.emails.add(lower(h.email));
+    // Paged in a fixed order (as demo-market.ts marketDncEmails): a portal with more than 1,000 Market moves to its DNC
+    // List lost the rest of these addresses to PostgREST's silent cap.
+    for (let from = 0; ; from += 1000) {
+      const { data: hidden, error } = await mi.from("os_market_dnc_emails").select("email").eq("client_id", p).order("entry_id", { ascending: true }).order("email", { ascending: true }).range(from, from + 999);
+      if (error && !missingTable(error)) throw new Error(`os_market_dnc_emails: ${error.message}`);
+      const rows = (hidden ?? []) as Array<{ email: string }>;
+      for (const h of rows) if (lower(h.email)) out.emails.add(lower(h.email));
+      if (rows.length < 1000) break;
+    }
   }
   return out;
 }
