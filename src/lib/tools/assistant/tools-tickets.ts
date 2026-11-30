@@ -16,11 +16,16 @@ const STATUSES = new Set(["open", "waiting", "done", "ignored"]);
 
 export async function ticketsTool(args: { client?: string; status?: string; assignee?: string; search?: string }) {
   const counts: Record<string, number> = {};
-  const head = await Promise.all(["open", "waiting", "done"].map((s) => osTable("os_tickets").select("id", { count: "exact", head: true }).eq("status", s)));
+  // Client tickets by status, as the Tickets screen counts them, and Others apart (30 Nov audit: since Others, 24 Nov,
+  // every non-client email starts "open", and "how many clients are waiting on us" counted newsletters too).
+  const head = await Promise.all([
+    ...["open", "waiting", "done"].map((s) => osTable("os_tickets").select("id", { count: "exact", head: true }).not("os_client_id", "is", null).eq("status", s)),
+    osTable("os_tickets").select("id", { count: "exact", head: true }).is("os_client_id", null).neq("status", "ignored"),
+  ]);
   if (head.some((h) => h.error)) {
     return { ready: false, note: "Tickets isn't set up yet (migration 0053 has not run), so there are no tickets to read." };
   }
-  ["open", "waiting", "done"].forEach((s, i) => { counts[s] = head[i].count ?? 0; });
+  ["open", "waiting", "done", "others"].forEach((s, i) => { counts[s] = head[i].count ?? 0; });
   const { data: boxes } = await osTable("os_ticket_mailboxes").select("email, state, last_ok_at");
 
   const dir = await clientDirectory().catch(() => null);
@@ -65,7 +70,7 @@ export async function ticketsTool(args: { client?: string; status?: string; assi
       latestClientWords: t.snippet,
       link: `/tickets?t=${t.number}`,
     })),
-    note: "Open = a client is waiting on us; Waiting = we replied; Done = finished. Client tickets hold only the client's own words; Others holds every other email to a connected inbox. A reply sent from Gmail is recorded as a time; one sent from Tickets is kept. ticket_thread reads one ticket in full.",
+    note: "counts.open / waiting / done are client tickets, as the Tickets screen counts them; counts.others is every other email (any status). Open = a client is waiting on us; Waiting = we replied; Done = finished. Client tickets hold only the client's own words; Others holds every other email to a connected inbox. A reply sent from Gmail is recorded as a time; one sent from Tickets is kept. ticket_thread reads one ticket in full.",
   };
 }
 
