@@ -431,6 +431,13 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
   const [mode, setMode] = useState<RelayMode | "">(row.relay.mode ?? "");
   const [entry, setEntry] = useState<PipelineEntry>(row.pipelineEntry);
   const [busy, setBusy] = useState(false);
+  /*
+   * Pay per lead only (30 Nov, the client: "All introductions for clients who are not on the Pay Per Lead model must
+   * always be sent from Nicole"). Anyone else can't be switched on or set to Live here — the server refuses it too — but
+   * one left on can always be switched off. Null: the list couldn't be read, treated the same.
+   */
+  const locked = row.perLead !== true;
+  const lockNote = row.perLead === false ? "Pay per lead only — introductions go from Nicole" : row.perLead === null ? "Pay per lead couldn't be checked — the hand-off can't be switched on now" : null;
   const dirty =
     enabled !== row.relay.enabled ||
     sends !== savedSends ||
@@ -466,9 +473,21 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
         <div className="mut mis-brk-meta">
           {row.status ?? "no status"} · {row.contactsWithEmail}/{row.contacts} contacts with an email
         </div>
+        {lockNote ? (
+          <div className="mut mis-brk-meta" data-relay-ppl="">
+            {lockNote}
+          </div>
+        ) : null}
       </td>
       <td>
-        <Switch checked={enabled} aria-label={`${row.name} on`} onCheckedChange={setEnabled} />
+        <Switch
+          checked={enabled}
+          aria-label={`${row.name} on`}
+          onCheckedChange={setEnabled}
+          // Off and not on pay per lead: can't be switched on. On (left on by mistake): can still be switched off.
+          disabled={locked && !enabled}
+          title={locked && !enabled ? lockNote ?? undefined : undefined}
+        />
       </td>
       <td>
         <select
@@ -480,7 +499,8 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
           data-relay-sends=""
         >
           <option value="practice">Practice</option>
-          <option value="live">Live</option>
+          {/* Not on pay per lead: Live can't be chosen (one already Live can still be set to Practice). */}
+          <option value="live" disabled={locked && savedSends !== "live"}>Live</option>
           {savedSends === "list" ? <option value="list" disabled>Server list</option> : null}
         </select>
       </td>

@@ -3,6 +3,7 @@ import "server-only";
 import { osTable, type OsTable } from "@/lib/clients/os-db";
 import { capsHoldLive } from "@/lib/clients/usage-billing/caps-model";
 import type { OverCap, RelayCapHook } from "@/lib/clients/usage-billing/caps";
+import { perLeadIdsFrom, PER_LEAD_TABLE } from "@/lib/clients/usage-billing/per-lead-ids";
 
 import { introClientFromRow, INTRO_ROW_COLUMNS } from "../inbox/intro-macro.ts";
 import { enterPipeline } from "./portal-entry.ts";
@@ -47,10 +48,13 @@ import {
   effectiveMode,
   globalFromRow,
   globalToRow,
+  notPerLeadDetail,
+  notPerLeadRefusal,
   parseBrokeragePatch,
   parseGlobalPatch,
   pipelineEntryFrom,
   RelaySettingsError,
+  saveNeedsPerLead,
   type BrokerageRelaySettings,
   type GlobalRelaySettings,
   type PipelineEntry,
@@ -199,6 +203,11 @@ interface Ctx {
   alertSettled: (threadId: string) => Promise<boolean>;
   /** Null unless holding replies past the cap is switched on (OS_LEAD_CAPS_HOLD=1): then nothing here reads or holds anything for it. */
   caps: RelayCapHook | null;
+  /**
+   * The clients on pay per lead (30 Nov): the only ones a hand-off may go live for. `error` when they couldn't be read:
+   * then nobody is (fail closed), and a hand-off that would otherwise go live is held and checked again.
+   */
+  perLead: { ids: Set<string>; error: string | null };
 }
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -206,6 +215,20 @@ const missingTable = (msg: string, table: string) => new RegExp(`${table}|schema
 
 /* ------------------------------------------------------------------------ */
 /* Loading                                                                   */
+
+/** Every client on pay per lead (usage-billing/per-lead-ids.ts). Throws when it can't be read: the caller fails closed. */
+export async function loadPerLeadIds(os: Os): Promise<Set<string>> {
+  return perLeadIdsFrom(await os(PER_LEAD_TABLE).select("os_client_id"));
+}
+
+/** The same, never throwing: a failed read is nobody on pay per lead, with the reason. */
+async function perLeadOrError(os: Os): Promise<{ ids: Set<string>; error: string | null }> {
+  try {
+    return { ids: await loadPerLeadIds(os), error: null };
+  } catch (e) {
+    return { ids: new Set(), error: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 export async function loadGlobalSettings(os: Os, ws: string): Promise<{ settings: GlobalRelaySettings; missing: boolean }> {
   const { data, error } = await os("os_relay_settings").select("*").eq("workspace_id", ws).maybeSingle();
@@ -752,13 +775,22 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
   // Live only when every lock is open; a later reply never goes live after a practised hand-off.
   const parentPractised = rec.kind === "follow_up" && parent?.practice !== false;
   const listSet = liveOnlyDomains(ctx.env) !== null;
-  const unfenced = parentPractised ? "practice" : deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), listSet);
+  /*
+   * Pay per lead only (30 Nov): for every other client an introduction goes from Nicole, so its hand-off is practised,
+   * and says why. Couldn't be read, while every other lock is open: held and checked again — never live on a guess, and
+   * a pay-per-lead client's reply isn't turned into practice by a blip.
+   */
+  const perLead = ctx.perLead.ids.has(osClientId);
+  const liveButForPerLead = !parentPractised && deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), listSet, true) === "live";
+  if (liveButForPerLead && ctx.perLead.error) return stop("held", "read_error", { ...agent, detail: `pay per lead: ${ctx.perLead.error.slice(0, 280)}` });
+  const notPerLead = liveButForPerLead && !perLead;
+  const unfenced = parentPractised ? "practice" : deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), listSet, perLead);
   // The pilot fence (gate.ts): live only when every recipient is on an allowed domain — anything else is practised, and says why.
   const fenced = unfenced === "live" && !withinLiveFence(recipients.map((r) => r.email), ctx.env);
   const mode = fenced ? "practice" : unfenced;
   // Set to Practice on the page (18 Nov) while every other lock is open: practised, and says so.
   const setToPractice = !parentPractised && !brokerageLive(client.relay, listSet)
-    && deliveryMode(ctx.global, { ...client.relay, live: true }, liveSendAllowed(ctx.env), listSet) === "live";
+    && deliveryMode(ctx.global, { ...client.relay, live: true }, liveSendAllowed(ctx.env), listSet, perLead) === "live";
   const practice = mode === "practice";
 
   const agentMessageId = messageIdFromPayload(payload);
@@ -782,7 +814,7 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     reason: null,
     detail: null,
     error: null,
-    ...(fenced ? { detail: `practised: a recipient is outside ${LIVE_ONLY_ENV}` } : setToPractice ? { detail: "practised: this brokerage is set to Practice" } : {}),
+    ...(fenced ? { detail: `practised: a recipient is outside ${LIVE_ONLY_ENV}` } : notPerLead ? { detail: notPerLeadDetail(client.name) } : setToPractice ? { detail: "practised: this brokerage is set to Practice" } : {}),
     recipients,
     from_name: email.fromName,
     from_address: email.fromAddress,
@@ -893,9 +925,16 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     const { data: clientRow, error: swErr } = await ctx.os("os_clients").select("relay_settings").eq("id", osClientId).maybeSingle();
     if (swErr) return stop("held", "read_error", { ...computed, detail: `switches: ${swErr.message}` });
     const nowBrokerage = brokerageFromJson((clientRow as Row | null)?.relay_settings);
-    const stillLive = !missing && nowGlobal.enabled && deliveryMode(nowGlobal, nowBrokerage, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null) === "live" && withinLiveFence(recipients.map((r) => r.email), ctx.env);
+    // Pay per lead as it is NOW too (30 Nov), read afresh: a record prepared live before can't be sent, by a click or the sweep, for a client that isn't.
+    let perLeadNow: boolean;
+    try {
+      perLeadNow = (await loadPerLeadIds(ctx.os)).has(osClientId);
+    } catch (e) {
+      return stop("held", "read_error", { ...computed, detail: `pay per lead: ${e instanceof Error ? e.message.slice(0, 280) : String(e)}` });
+    }
+    const stillLive = !missing && nowGlobal.enabled && deliveryMode(nowGlobal, nowBrokerage, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null, perLeadNow) === "live" && withinLiveFence(recipients.map((r) => r.email), ctx.env);
     const stillMayGo = via.by === "click" || effectiveMode(nowGlobal, nowBrokerage) === "automatic";
-    if (!stillLive || !stillMayGo) return settle("ready", { ...computed, practice: !stillLive, decided_by: decidedBy });
+    if (!stillLive || !stillMayGo) return settle("ready", { ...computed, practice: !stillLive, ...(perLeadNow ? {} : { detail: notPerLeadDetail(client.name) }), decided_by: decidedBy });
   }
 
   /*
@@ -1074,9 +1113,11 @@ async function makeCtx(now: Date, deps: RelayDeps): Promise<{ ctx: Ctx | null; o
   if (missing) return { ctx: null, off: "migration 0035 has not been run" };
   if (!settings.enabled) return { ctx: null, off: "switched off in Settings" };
   const { world, records } = await loadWorld(mi, os);
+  const perLead = await perLeadOrError(os);
+  if (perLead.error) console.error(`[brokerage-relay] pay per lead couldn't be read, so no hand-off goes live: ${perLead.error}`);
   return {
     ctx: {
-      mi, os, ws, env, now, global: settings, world, records, transport: deps.transport ?? createPostmarkTransport({ env }),
+      mi, os, ws, env, now, global: settings, world, records, perLead, transport: deps.transport ?? createPostmarkTransport({ env }),
       // Loaded only when there's an entry to push: nothing about the hand-off depends on it.
       caps: deps.caps !== undefined ? deps.caps : capsHoldLive(env) ? (await import("@/lib/clients/usage-billing/caps")).relayCapHook() : null,
       pushFub: deps.pushFub ?? (async (portalId, entryId) => (await import("@/lib/tools/master-inbox/integrations/push-pipeline-entry")).pushPipelineEntryToFub(portalId, entryId)),
@@ -1540,9 +1581,12 @@ async function releaseOverCap(ctx: Ctx, rec: RelayRow, row: Row, who: string, de
   if (!client || !isActiveStatus(client.status) || client.blocked) {
     throw new RelayActionError(`${client?.name ?? "This client"} isn't receiving hand-offs right now, so this wasn't sent.`, 409);
   }
+  // Pay per lead only (30 Nov): unknown is never "yes".
+  if (ctx.perLead.error) throw new RelayActionError(`Pay per lead couldn't be checked, so nothing was sent: ${ctx.perLead.error}`, 502);
+  if (!ctx.perLead.ids.has(osClientId)) throw new RelayActionError(`${notPerLeadRefusal(client.name)} Nothing was sent.`, 409);
   const agentEmail = agentEmailOf(lead, null);
   const recipients = planRecipients(client.relay, introClientFromRow(client.row, client.name), facts.campaignName, agentEmail ? [agentEmail] : []).recipients;
-  if (deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null) !== "live" || !withinLiveFence(recipients.map((r) => r.email), ctx.env)) {
+  if (deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null, true) !== "live" || !withinLiveFence(recipients.map((r) => r.email), ctx.env)) {
     throw new RelayActionError("Hand-offs to this client are in practice right now, so this can't be sent yet.", 409);
   }
   let refused: string | null;
@@ -1860,6 +1904,23 @@ export async function saveBrokerageSettings(osClientId: string, body: unknown, d
   } catch (e) {
     throw new RelayActionError(e instanceof RelaySettingsError ? e.message : "Invalid settings.");
   }
+  /*
+   * Pay per lead only (30 Nov, the client: "All introductions for clients who are not on the Pay Per Lead model must
+   * always be sent from Nicole"). A save that would leave another client's hand-off switched on, or Live, is refused;
+   * one that switches it off, or to Practice, always goes through. Unreadable: refused too, never "yes".
+   */
+  if (saveNeedsPerLead(stored, parsed.settings)) {
+    const name = String((read.data as Row).name ?? "") || "This client";
+    let perLead: boolean;
+    try {
+      perLead = (await loadPerLeadIds(os)).has(osClientId);
+    } catch (e) {
+      throw new RelayActionError(`Pay per lead couldn't be checked (${e instanceof Error ? e.message : String(e)}), so nothing was saved. Try again.`, 503);
+    }
+    if (!perLead) {
+      throw new RelayActionError(stored.enabled || stored.live === true ? `${notPerLeadRefusal(name)} Switch it off, or set it to Practice, to save.` : notPerLeadRefusal(name), 409);
+    }
+  }
   const patch: Row = { relay_settings: brokerageToJson(parsed.settings) };
   if (parsed.pipelineEntry) patch.pipeline_entry = parsed.pipelineEntry;
   const { error } = await os("os_clients").update(patch).eq("id", osClientId);
@@ -1894,6 +1955,8 @@ export interface BrokerageRow {
   id: string;
   name: string;
   status: string | null;
+  /** On pay per lead (30 Nov): the only clients whose hand-off can be switched on. Null: it couldn't be read. */
+  perLead: boolean | null;
   relay: BrokerageRelaySettings;
   pipelineEntry: PipelineEntry;
   contacts: number;
@@ -1937,6 +2000,7 @@ export async function relayOverview(deps: RelayDeps = {}, at = new Date()): Prom
   if (missing) return { available: false, settings, server, brokerages: [], held: [], recent: [], tests, now };
 
   const rows = await loadClientRows(os);
+  const perLead = await perLeadOrError(os);
   const brokerages: BrokerageRow[] = rows
     .map((r) => {
       const intro = introClientFromRow(r, String(r.name ?? ""));
@@ -1948,6 +2012,7 @@ export async function relayOverview(deps: RelayDeps = {}, at = new Date()): Prom
         id: String(r.id),
         name: String(r.name ?? ""),
         status: str(r.status),
+        perLead: perLead.error ? null : perLead.ids.has(String(r.id)),
         relay: brokerageFromJson(r.relay_settings),
         pipelineEntry: pipelineEntryFrom(r.pipeline_entry),
         contacts: people.length,

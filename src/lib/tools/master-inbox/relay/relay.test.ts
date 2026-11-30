@@ -88,6 +88,8 @@ function seed(settings: Row = {}, jeffRelay: Row = {}) {
     { name: "Demo Portal", aliases: [], status: "active", mi_client_id: demo.id, contact_name: "Demo Person", contact_role: "Owner", contact_email: "demo@demo.test", relay_settings: {} },
   ]);
   C = { jeff: cJeff.id, wag: cWag.id, paused: cPaused.id, demo: cDemo.id };
+  // Every brokerage here is on pay per lead unless a test says otherwise (30 Nov: the hand-off goes live for no one else).
+  db.seed("os_usage_billing_settings", [cJeff, cWag, cPaused, cDemo].map((c) => ({ os_client_id: c.id, test_only: true })));
   db.seed("os_relay_settings", [
     { workspace_id: WS, enabled: true, practice_mode: true, mode: "automatic", forward_later_replies: false, counts_as_introduction: false, hourly_cap: 5, enabled_since: GO_LIVE, ...settings },
   ]);
@@ -316,6 +318,8 @@ function seedBrokerStaffer(contact3: string | null = null) {
     ...(contact3 ? { contact3_name: "Outside", contact3_role: "Other", contact3_email: contact3 } : {}),
     more_contacts: [], intro_variants: [], relay_settings: { enabled: true, mode: "automatic", live: true }, pipeline_entry: "introduction",
   }]);
+  // On pay per lead, as BrokerStaffer's own record is (a test row): its campaigns hand off to its own sales team.
+  add("os_usage_billing_settings", [{ os_client_id: rec.id, test_only: true }]);
   return { portal: portal.id, client: rec.id };
 }
 const FENCED = { ...LIVE, OS_BROKERAGE_RELAY_LIVE_ONLY: "brokerstaffer.com" };
@@ -1783,7 +1787,8 @@ test("caps on, holding off: pause and resume only, so the hand-off doesn't read 
   label(L.interested, thread.id);
   const r = await relay.sweepBrokerageRelay(NOW, deps({ ...LIVE, OS_LEAD_CAPS: "1" }));
   assert.deepEqual(r.outcomes, { sent: 1 });
-  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || c.table === "os_usage_billing_settings"), false);
+  // The pay-per-lead list is read (30 Nov: who the hand-off can go live for) — the caps' own settings are not.
+  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || (c.table === "os_usage_billing_settings" && c.query.get("select") !== "os_client_id")), false);
 });
 
 test("caps off (no switch): nothing about them is read, and the hand-off is as ever", async () => {
@@ -1792,7 +1797,8 @@ test("caps off (no switch): nothing about them is read, and the hand-off is as e
   label(L.interested, thread.id);
   const r = await relay.sweepBrokerageRelay(NOW, deps(LIVE));
   assert.deepEqual(r.outcomes, { sent: 1 });
-  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || c.table === "os_usage_billing_settings"), false);
+  // The pay-per-lead list is read (30 Nov: who the hand-off can go live for) — the caps' own settings are not.
+  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || (c.table === "os_usage_billing_settings" && c.query.get("select") !== "os_client_id")), false);
 });
 
 test("a cap that can't be read: held and checked again, never sent", async () => {
@@ -2019,4 +2025,172 @@ test("a race: a process deciding something else about a reply just held over the
   await relay.sweepBrokerageRelay(NOW, { ...deps(LIVE), caps: capStub({ overCap: async () => null }).hook });
   db.failWhen = null;
   assert.deepEqual([recordFor(thread.id).status, recordFor(thread.id).reason], ["held", "over_cap"]);
+});
+
+/* ============================================================ pay per lead only (30 Nov) */
+/*
+ * The client, 30 Nov: "All introductions for clients who are not on the Pay Per Lead model must always be sent from
+ * Nicole." A hand-off is an introduction that doesn't come from her, so it goes live only for a client on pay per lead
+ * (a row in os_usage_billing_settings, test or live). Every other client is practised, and says why.
+ */
+const notPerLead = (osClientId: string) => db.seed("os_usage_billing_settings", db.rows("os_usage_billing_settings").filter((r) => r.os_client_id !== osClientId));
+
+test("PAY PER LEAD ONLY: every lock open, a client not on pay per lead is practised and says why; one on it goes live", async () => {
+  seed({ practice_mode: false }, { enabled: true });
+  (db.rows("os_clients").find((c) => c.id === C.wag) as Row).relay_settings = { enabled: true, live: true };
+  notPerLead(C.wag);
+  const jeff = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  const wag = conversation({ portal: P.wag, campaign: "Wagner Realty + Charleston", campaignId: "202", email: "sam@agent.test", name: "Sam Agent" });
+  label(L.interested, jeff.thread.id);
+  label(L.interested, wag.thread.id);
+  const r = await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  assert.deepEqual(r.outcomes, { sent: 1, practice: 1 }, JSON.stringify(r));
+  assert.equal(handed.length, 1);
+  assert.deepEqual(handed[0].to.map((x) => x.email), ["lance@jeffcook.test", "stan@jeffcook.test"], "only the pay-per-lead client's people");
+  const w = recordFor(wag.thread.id);
+  assert.deepEqual([w.status, w.practice], ["practice", true]);
+  assert.equal(w.detail, "practised: Wagner Realty isn't on pay per lead, so its introductions go from Nicole");
+  assert.equal(introduced.includes(wag.thread.id), false, "a practised hand-off never labels");
+  assertContained();
+});
+
+test("PAY PER LEAD ONLY: BrokerStaffer's own record (a test row) still goes live to its own sales team", async () => {
+  seed({ practice_mode: false });
+  const bs = seedBrokerStaffer();
+  const ours = conversation({ portal: bs.portal, campaign: "BrokerStaffer - Dallas recruiting", email: "taylor@agent.test", name: "Taylor Agent" });
+  label(L.interested, ours.thread.id);
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  assert.equal(recordFor(ours.thread.id).status, "sent");
+  assert.equal(handed.length, 1);
+  assert.equal(handed[0].toHeader, '"Ryan" <ryan.j@brokerstaffer.com>, "Eddy" <eddy@brokerstaffer.com>');
+});
+
+test("PAY PER LEAD ONLY: the list can't be read — held and checked again, never sent; once it reads, it goes", async () => {
+  seed({ practice_mode: false }, { enabled: true });
+  const { thread } = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, thread.id);
+  db.failWhen = ({ table }) => table === "os_usage_billing_settings";
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  assert.equal(handed.length, 0, "never live on a guess");
+  const held = recordFor(thread.id);
+  assert.deepEqual([held.status, held.reason], ["held", "read_error"]);
+  assert.match(String(held.detail), /^pay per lead: os_usage_billing_settings: injected failure/);
+  db.failWhen = null;
+  await relay.sweepBrokerageRelay(new Date(NOW.getTime() + 6 * 60_000), deps(LIVE));
+  assert.equal(recordFor(thread.id).status, "sent", "a pay-per-lead client's reply isn't lost to a blip");
+  assert.equal(handed.length, 1);
+});
+
+test("PAY PER LEAD ONLY: in practice anyway, an unreadable list changes nothing (practised as ever, not held)", async () => {
+  seed({ practice_mode: true }, { enabled: true });
+  const { thread } = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, thread.id);
+  db.failWhen = ({ table }) => table === "os_usage_billing_settings";
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  db.failWhen = null;
+  assert.equal(recordFor(thread.id).status, "practice");
+  assert.equal(handed.length, 0);
+});
+
+test("PAY PER LEAD ONLY: prepared live, then taken off pay per lead before the press — the press sends nothing", async () => {
+  seed({ practice_mode: false, mode: "one_click" }, { enabled: true });
+  const { thread } = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, thread.id);
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  const rec = recordFor(thread.id);
+  assert.deepEqual([rec.status, rec.practice], ["ready", false], "prepared for real");
+  notPerLead(C.jeff);
+  const v = await relay.sendToBrokerage(String(rec.id), thread.id, "amy@brokerstaffer.com", deps(LIVE), new Date(NOW.getTime() + 60_000));
+  assert.equal(handed.length, 0, "nothing went");
+  assert.deepEqual([v.status, v.practice], ["ready", true], "prepared again, in practice");
+  assert.equal(recordFor(thread.id).detail, "practised: Jeff Cook Real Estate isn't on pay per lead, so its introductions go from Nicole");
+});
+
+test("PAY PER LEAD ONLY: the re-check right before the send reads it afresh — taken off between the decision and the send, nothing goes", async () => {
+  seed({ practice_mode: false }, { enabled: true });
+  const { thread } = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, thread.id);
+  // The decision reads the list once (on pay per lead); by the last read before the send lock, Jeff has been taken off.
+  let reads = 0;
+  db.failWhen = ({ method, table }) => {
+    if (method === "GET" && table === "os_usage_billing_settings" && ++reads === 2) notPerLead(C.jeff);
+    return false;
+  };
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  db.failWhen = null;
+  assert.equal(reads, 2, "read at the decision and again before the send");
+  assert.equal(handed.length, 0);
+  const rec = recordFor(thread.id);
+  assert.deepEqual([rec.status, rec.practice], ["ready", true]);
+  assert.match(String(rec.detail), /isn't on pay per lead/);
+
+  // And when that last read fails: held, nothing sent.
+  seed({ practice_mode: false }, { enabled: true });
+  const c2 = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, c2.thread.id);
+  reads = 0;
+  db.failWhen = ({ method, table }) => method === "GET" && table === "os_usage_billing_settings" && ++reads === 2;
+  await relay.sweepBrokerageRelay(NOW, deps(LIVE));
+  db.failWhen = null;
+  assert.equal(handed.length, 0);
+  assert.deepEqual([recordFor(c2.thread.id).status, recordFor(c2.thread.id).reason], ["held", "read_error"]);
+});
+
+test("PAY PER LEAD ONLY: a reply held over the cap can't be released for a client no longer on pay per lead", async () => {
+  seed({ practice_mode: false }, { enabled: true });
+  const { thread } = conversation({ portal: P.jeff, campaign: CHARLESTON });
+  label(L.interested, thread.id);
+  const caps = capStub();
+  const hook = { ...caps.hook, overCap: async () => over };
+  const d = { ws: WS, introduce: fakeIntroduce, alertSettled: async () => alertDone, transport, env: LIVE, caps: hook };
+  await relay.sweepBrokerageRelay(NOW, d);
+  db.seed("label_assignments", []);
+  notPerLead(C.jeff);
+  await assert.rejects(relay.sendToBrokerage(String(recordFor(thread.id).id), thread.id, "amy@brokerstaffer.com", d, NOW), /isn't on pay per lead, so its introductions go from Nicole.*Nothing was sent/);
+  assert.equal(handed.length, 0);
+  assert.deepEqual(caps.log, [`hold ${thread.id}`], "not moved back to Interested, not released");
+});
+
+test("PAY PER LEAD ONLY: the save is refused for a client not on it; switching off always goes through; a pay-per-lead client saves as ever", async () => {
+  seed({}, {});
+  notPerLead(C.wag);
+  const relayOf = (id: string) => (db.rows("os_clients").find((c) => c.id === id) as Row).relay_settings as Row;
+  await assert.rejects(relay.saveBrokerageSettings(C.wag, { enabled: true }, deps({})), (e: Error & { status?: number }) => e.status === 409 && e.message === "Wagner Realty isn't on pay per lead, so its introductions go from Nicole. The hand-off can only be switched on for pay-per-lead clients.");
+  await assert.rejects(relay.saveBrokerageSettings(C.wag, { live: true }, deps({})), /isn't on pay per lead/);
+  assert.deepEqual(relayOf(C.wag), {}, "nothing written");
+
+  // Left on by mistake (as 18 clients were): switching off, or to Practice, always saves — without reading the list.
+  (db.rows("os_clients").find((c) => c.id === C.wag) as Row).relay_settings = { enabled: true, live: true, mode: "automatic" };
+  db.failWhen = ({ table }) => table === "os_usage_billing_settings";
+  const off = await relay.saveBrokerageSettings(C.wag, { enabled: false }, deps({}));
+  assert.deepEqual([off.relay.enabled, off.relay.live], [false, true]);
+  const practice = await relay.saveBrokerageSettings(C.wag, { live: false }, deps({}));
+  assert.deepEqual([practice.relay.enabled, practice.relay.live], [false, false]);
+  db.failWhen = null;
+  // Still on: any other edit is refused, and says how to save.
+  (db.rows("os_clients").find((c) => c.id === C.wag) as Row).relay_settings = { enabled: true, live: false };
+  await assert.rejects(relay.saveBrokerageSettings(C.wag, { hourlyCap: 3 }, deps({})), /Switch it off, or set it to Practice, to save\.$/);
+
+  // On pay per lead: as ever.
+  const jeff = await relay.saveBrokerageSettings(C.jeff, { enabled: true, live: true }, deps({}));
+  assert.deepEqual([jeff.relay.enabled, jeff.relay.live], [true, true]);
+
+  // The list can't be read: switching on is refused, never "yes", and nothing is written.
+  db.failWhen = ({ table }) => table === "os_usage_billing_settings";
+  await assert.rejects(relay.saveBrokerageSettings(C.paused, { enabled: true }, deps({})), (e: Error & { status?: number }) => e.status === 503 && /Pay per lead couldn't be checked .* nothing was saved/.test(e.message));
+  db.failWhen = null;
+  assert.deepEqual(relayOf(C.paused), {});
+  assertContained();
+});
+
+test("PAY PER LEAD ONLY: the page is told who is on it (null when the list can't be read)", async () => {
+  seed({}, {});
+  notPerLead(C.wag);
+  const v = await relay.relayOverview(deps({}), NOW);
+  const by = Object.fromEntries(v.brokerages.map((b) => [b.name, b.perLead]));
+  assert.deepEqual([by["Jeff Cook Real Estate"], by["Wagner Realty"]], [true, false]);
+  db.failWhen = ({ table }) => table === "os_usage_billing_settings";
+  const v2 = await relay.relayOverview(deps({}), NOW);
+  db.failWhen = null;
+  assert.ok(v2.brokerages.every((b) => b.perLead === null));
 });

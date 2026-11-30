@@ -170,16 +170,43 @@ export function brokerageLive(brokerage: BrokerageRelaySettings, serverListSet: 
 /*
  * Live or practice, for one brokerage. EVERY lock must be open for "live":
  * the server's env switch, the global switch, practice mode off, the
- * brokerage's own switch, and the brokerage set to Live (brokerageLive). Anything else is practice — decided and
- * recorded, never sent. (The Postmark transport checks the env switch again itself.)
+ * brokerage's own switch, the brokerage set to Live (brokerageLive), and the client on pay per lead (30 Nov: the
+ * client, "All introductions for clients who are not on the Pay Per Lead model must always be sent from Nicole" — a
+ * hand-off is an introduction that doesn't come from her; usage-billing/per-lead-ids.ts). Pay per lead unknown (a read
+ * that failed) is passed as false. Anything else is practice — decided and recorded, never sent. (The Postmark
+ * transport checks the env switch again itself.)
  */
 export function deliveryMode(
   global: GlobalRelaySettings,
   brokerage: BrokerageRelaySettings,
   liveSendAllowed: boolean,
   serverListSet: boolean,
+  perLead: boolean,
 ): "live" | "practice" {
-  return liveSendAllowed && global.enabled && !global.practiceMode && brokerage.enabled && brokerageLive(brokerage, serverListSet) ? "live" : "practice";
+  return perLead && liveSendAllowed && global.enabled && !global.practiceMode && brokerage.enabled && brokerageLive(brokerage, serverListSet) ? "live" : "practice";
+}
+
+/** Why a hand-off for this client is practised, on its record and the page. */
+export function notPerLeadDetail(clientName: string): string {
+  return `practised: ${clientName} isn't on pay per lead, so its introductions go from Nicole`;
+}
+
+/** The refusal when a save would leave the hand-off on for a client not on pay per lead. */
+export function notPerLeadRefusal(clientName: string): string {
+  return `${clientName} isn't on pay per lead, so its introductions go from Nicole. The hand-off can only be switched on for pay-per-lead clients.`;
+}
+
+/**
+ * Whether saving `next` over `stored` needs the client to be on pay per lead (30 Nov). Switching on (the switch, or Live)
+ * does, and so does a save that leaves either on without switching anything off. A save that switches the hand-off off,
+ * or sets it to Practice, never does: switching off is always allowed, whatever else stays as it was.
+ */
+export function saveNeedsPerLead(stored: BrokerageRelaySettings, next: BrokerageRelaySettings): boolean {
+  const turningOn = (next.enabled && !stored.enabled) || (next.live === true && stored.live !== true);
+  if (turningOn) return true;
+  const switchingOff = (!next.enabled && stored.enabled) || (next.live !== true && stored.live === true);
+  if (switchingOff) return false;
+  return next.enabled || next.live === true;
 }
 
 export class RelaySettingsError extends Error {}
