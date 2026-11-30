@@ -98,11 +98,19 @@ export async function bootCheck(
   }
 }
 
-export function ensureReconcileScheduler(): "started" | "already-running" | "disabled" {
+export function ensureReconcileScheduler(now: Date = new Date()): "started" | "already-running" | "disabled" {
   if (!reconcileScheduleEnabled()) return "disabled";
   if (slots[KEY]) return "already-running";
 
-  const slot: Slot = { timer: undefined as unknown as Slot["timer"], lastRanAt: null, running: false };
+  /*
+   * A process that starts after today's hour has passed treats today as done (audit, 30 Nov; 23 Nov roster M2) —
+   * what schedule.ts promises: "Deploys outside that hour cost nothing … waits for tomorrow's slot." With lastRanAt
+   * null every deploy after the hour re-ran the full check and, once sending is on, re-posted the day's alert; Home
+   * still gets this process's own result from the report-only boot check below. A start WITHIN the hour still runs
+   * (the one repeat schedule.ts accepts), so a day is lost only if nothing was up during the whole hour.
+   */
+  const lastRanAt = now.getUTCHours() > hourUtc() ? now : null;
+  const slot: Slot = { timer: undefined as unknown as Slot["timer"], lastRanAt, running: false };
   slot.timer = setInterval(() => {
     void tickOnce(new Date(), liveDeps, slot).catch(() => {
       // A failed heartbeat is not itself a drift finding; the run's own report
