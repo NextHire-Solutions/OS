@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createAdminSupabase } from "@/lib/supabase/admin";
-import { getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
+import { analyticsTeamId, getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
 import { getSupabase as getClientHealthSupabase } from "@/lib/tools/client-health/supabase";
 
 import { findClient } from "./identity.ts";
@@ -213,10 +213,9 @@ export async function recentRepliesTool(options: { client?: string; label?: stri
 /**
  * Which mailboxes are bouncing, worst first.
  *
- * Ordered and limited IN THE DATABASE. Reading 1,805 senders to sort them here
- * would stop at 1,000 and call the worst of that slice the worst overall —
- * and the fleet's actual problem inboxes are exactly the tail that would be
- * cut off.
+ * Every qualifying inbox is read, PAGED: one plain read of the senders would
+ * stop at 1,000 and call the worst of that slice the worst overall — and the
+ * fleet's actual problem inboxes are exactly the tail that would be cut off.
  *
  * A bounce RATE needs volume behind it: one bounce from two sends is 50% and
  * means nothing, so anything under `minSent` is excluded and the threshold is
@@ -226,16 +225,28 @@ export async function inboxDeliverabilityTool(options: { minSent?: number; limit
   const minSent = Math.max(options.minSent ?? 200, 1);
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
 
-  const { data, error } = await db
-    .analytics()
-    .from("sender_emails")
-    .select("email, domain, status, lifetime_sent, lifetime_bounced, lifetime_replied")
-    .gte("lifetime_sent", minSent)
-    .order("lifetime_bounced", { ascending: false })
-    .limit(limit * 4);
-  if (error) return { error: `Analytics could not be read: ${describeDbError(error)}` };
+  /*
+   * Our team's inboxes EmailBison still has (archived_at: deleted there, kept for history — as the Inboxes page), and
+   * EVERY one that qualifies, paged (30 Nov audit). Taking the 4×limit with the most bounces and ranking those by rate
+   * left out a high-rate inbox with fewer bounces — exactly the one the question is about.
+   */
+  const an = db.analytics();
+  const data: Array<Record<string, unknown>> = [];
+  for (let from = 0; from < 50_000; from += 1000) {
+    const { data: page, error } = await an
+      .from("sender_emails")
+      .select("email, domain, status, lifetime_sent, lifetime_bounced, lifetime_replied")
+      .eq("team_id", analyticsTeamId())
+      .is("archived_at", null)
+      .gte("lifetime_sent", minSent)
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (error) return { error: `Analytics could not be read: ${describeDbError(error)}` };
+    data.push(...((page ?? []) as Array<Record<string, unknown>>));
+    if ((page ?? []).length < 1000) break;
+  }
 
-  const rows = ((data ?? []) as Array<Record<string, unknown>>)
+  const rows = data
     .map((r) => {
       const sent = (r.lifetime_sent as number) ?? 0;
       const bounced = (r.lifetime_bounced as number) ?? 0;
@@ -257,7 +268,7 @@ export async function inboxDeliverabilityTool(options: { minSent?: number; limit
     worst: rows,
     note:
       `Ranked by bounce rate among inboxes that have sent at least ${minSent} emails — a rate on a ` +
-      `handful of sends is noise. Ordered in the database, so these are the worst of the whole fleet.`,
+      `handful of sends is noise. Every qualifying inbox EmailBison still has was ranked, so these are the worst of the whole fleet.`,
   };
 }
 

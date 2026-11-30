@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
+import { analyticsTeamId, getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
 import { getCorofySupabase as getAgentSearchSupabase } from "@/lib/tools/corofy/supabase";
 
 import { readOnly } from "./read-only.ts";
@@ -52,16 +52,22 @@ async function countWhere(
  */
 export async function infrastructureHealthTool() {
   const an = db.analytics();
+  /*
+   * Every sender_emails read below is of our team's inboxes that EmailBison still has, as the Inboxes page reads them
+   * (30 Nov audit): one deleted in EmailBison stays with archived_at set, kept for the sends it made. Counting those
+   * put ~480 deleted inboxes in the total and in "Not connected", and their last daily limit in the capacity.
+   */
+  const team = analyticsTeamId();
 
   const statuses = ["Connected", "Not connected", "Failed"];
   const emailBison: Record<string, number | null> = {};
   for (const status of statuses) {
     emailBison[status] = await countWhere(() =>
-      an.from("sender_emails").select("id", { count: "exact", head: true }).eq("status", status),
+      an.from("sender_emails").select("id", { count: "exact", head: true }).eq("team_id", team).is("archived_at", null).eq("status", status),
     );
   }
   const ebTotal = await countWhere(() =>
-    an.from("sender_emails").select("id", { count: "exact", head: true }),
+    an.from("sender_emails").select("id", { count: "exact", head: true }).eq("team_id", team).is("archived_at", null),
   );
 
   // Instantly switched off in Campaign Analytics (instantly-switch.ts): not read, not reported.
@@ -98,6 +104,8 @@ export async function infrastructureHealthTool() {
     const { data, error } = await an
       .from("sender_emails")
       .select("daily_limit")
+      .eq("team_id", team)
+      .is("archived_at", null)
       .eq("status", "Connected")
       .order("id", { ascending: true })
       .range(from, from + 999);
