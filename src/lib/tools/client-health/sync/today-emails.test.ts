@@ -96,3 +96,15 @@ test("both sources read: every client is written", async () => {
   assert.equal(todayOf("c-acme"), 8);
   assert.equal(todayOf("c-beta"), 5);
 });
+
+// Audit 30 Nov: an empty EmailBison campaign list is a failed answer; relinking from it unlinked every client.
+test("EmailBison listing no campaigns at all: nothing is unlinked", async () => {
+  db.seed("bison_campaigns", [{ id: "b1", int_id: 11, name: "Acme Realty - Boston", status: "running", status_changed_at: null }]);
+  bison = (path) => path === "/api/campaigns"
+    ? { status: 200, body: { data: [], meta: { current_page: 1, last_page: 1 } } }
+    : { status: 500, body: {} };
+  const r = await runSync({ db: sb() });
+  assert.equal(r.bison.ok, false);
+  assert.match(r.bison.error ?? "", /listed no campaigns/);
+  assert.deepEqual(db.rows("clients").find((c) => c.id === "c-acme")?.bison_campaign_ids, ["b1"]);
+});

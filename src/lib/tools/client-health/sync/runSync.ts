@@ -499,6 +499,14 @@ export async function runBison(ctx: RunContext): Promise<SyncResult['bison']> {
     const campaigns = await listBisonCampaigns();
 
     const existingById = await loadPreviousStatuses(sb, 'bison_campaigns');
+    /*
+     * An EMPTY campaign list is a failed answer, not every campaign gone (audit, 30 Nov): the relink below would set
+     * every client's bison_campaign_ids to [] — the screens, Play/Pause and the billing-cycle pause then see no
+     * campaigns — until the next good run. Refused while campaigns are on file.
+     */
+    if (campaigns.length === 0 && existingById.size > 0) {
+      throw new Error(`EmailBison listed no campaigns (${existingById.size} on file); nothing relinked`);
+    }
 
     const campaignRows = campaigns.map((c) => bisonCampaignRow(c, existingById.get(c.uuid), ctx.now));
     if (campaignRows.length > 0) {
