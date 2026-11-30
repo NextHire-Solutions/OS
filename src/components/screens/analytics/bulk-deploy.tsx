@@ -37,6 +37,8 @@ export interface DeployTask {
   deleted?: number;
   /** True when a partial write left the campaign without a sequence. */
   leftEmpty?: boolean;
+  /** True when the campaign may hold the old emails and the new ones: never retried from here (a retry appends again). */
+  checkFirst?: boolean;
 }
 
 export interface DeployBatch {
@@ -60,6 +62,7 @@ async function runOne(
       status: "error",
       error: body.error ?? `Request failed (${status})`,
       leftEmpty: Boolean(body.targetLeftEmpty),
+      checkFirst: Boolean(body.checkFirst),
     };
   }
   return { status: "ok", created: body.created ?? 0, deleted: body.deleted ?? 0 };
@@ -120,7 +123,8 @@ export function useBulkDeploy(onSettled?: () => void) {
 
   const retryFailed = useCallback(() => {
     if (!batch) return;
-    const failed = batch.tasks.filter((t) => t.status === "error").map((t) => t.campaignId);
+    // Not one that may already hold the new emails: a retry would append them again.
+    const failed = batch.tasks.filter((t) => t.status === "error" && !t.checkFirst).map((t) => t.campaignId);
     if (failed.length) void process(batch, failed);
   }, [batch, process]);
 
@@ -143,6 +147,7 @@ export function BulkDeployPanel({
 
   const done = batch.tasks.filter((t) => t.status === "ok").length;
   const failed = batch.tasks.filter((t) => t.status === "error");
+  const retryable = failed.filter((t) => !t.checkFirst).length;
   const total = batch.tasks.length;
   const pct = Math.round(((done + failed.length) / total) * 100);
 
@@ -170,7 +175,7 @@ export function BulkDeployPanel({
             {running ? ` · ${total - done - failed.length} remaining` : ""} · {batch.mode}
           </div>
         </div>
-        {!running && failed.length ? <Btn onClick={onRetry}>Retry {failed.length} failed</Btn> : null}
+        {!running && retryable ? <Btn onClick={onRetry}>Retry {retryable} failed</Btn> : null}
         {!running ? <Btn onClick={onDismiss} aria-label="Dismiss">Dismiss</Btn> : null}
       </div>
 
@@ -191,6 +196,10 @@ export function BulkDeployPanel({
               {task.leftEmpty ? (
                 <div style={{ color: "var(--red)", fontWeight: 600 }}>
                   This campaign now has NO sequence — its previous steps are in its Activity tab.
+                </div>
+              ) : task.checkFirst ? (
+                <div style={{ color: "var(--red)", fontWeight: 600 }}>
+                  Not retried from here: look at this campaign&rsquo;s sequence first — it may hold the new emails already.
                 </div>
               ) : null}
             </li>
