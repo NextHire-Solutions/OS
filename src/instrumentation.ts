@@ -29,25 +29,49 @@ export async function register() {
     return;
   }
 
-  const { ensureScheduler } = await import("./lib/tools/analytics/sync/scheduler");
-  ensureScheduler();
+  /*
+   * Each registration on its own (audit, 30 Nov). This function is one async chain: one import or ensure*() that
+   * throws (a new strict env read in a module's import graph, say) used to reject register() itself — every job after
+   * it never started, and Next then fails every request on the rejected prepare(). A job that can't start now logs
+   * and leaves the others, and the site, running.
+   */
+  const start = async (name: string, run: () => Promise<unknown>): Promise<void> => {
+    try {
+      await run();
+    } catch (e) {
+      console.error(`[instrumentation] ${name} did not start:`, e instanceof Error ? e.message : e);
+    }
+  };
 
-  const { ensureClientHealthScheduler } = await import("./lib/tools/client-health/sync/scheduler");
-  ensureClientHealthScheduler();
+  await start("analytics scheduler", async () => {
+    const { ensureScheduler } = await import("./lib/tools/analytics/sync/scheduler");
+    ensureScheduler();
+  });
 
-  const { ensureCronScheduler } = await import("./lib/tools/master-inbox/sync/scheduler");
-  ensureCronScheduler();
+  await start("client-health scheduler", async () => {
+    const { ensureClientHealthScheduler } = await import("./lib/tools/client-health/sync/scheduler");
+    ensureClientHealthScheduler();
+  });
 
-  const { ensureOnboardingScheduler } = await import("./lib/tools/onboarding/scheduler");
-  ensureOnboardingScheduler();
+  await start("master-inbox cron", async () => {
+    const { ensureCronScheduler } = await import("./lib/tools/master-inbox/sync/scheduler");
+    ensureCronScheduler();
+  });
+
+  await start("onboarding scheduler", async () => {
+    const { ensureOnboardingScheduler } = await import("./lib/tools/onboarding/scheduler");
+    ensureOnboardingScheduler();
+  });
 
   /*
    * §16's drift check. Unlike the four above it belongs to no single tool — it
    * reads all of them and reports where they disagree. Daily, and off unless
    * OS_RECONCILE_ALERT_ENABLED=1; see lib/reconcile/schedule.ts.
    */
-  const { ensureReconcileScheduler } = await import("./lib/reconcile/scheduler");
-  ensureReconcileScheduler();
+  await start("reconcile scheduler", async () => {
+    const { ensureReconcileScheduler } = await import("./lib/reconcile/scheduler");
+    ensureReconcileScheduler();
+  });
 
   /*
    * Warm the one cache whose first miss is unbearable.
@@ -132,10 +156,19 @@ export async function register() {
    * that client's subscription within a few minutes, even if nobody opens
    * the record. Reads Stripe only; links a subscription only once it is paid.
    */
+  // Railway only, like every other writer here: settling edits the client's record in every tool, and a local server
+  // pointed at the live database must not (audit J7). A slow pass is never overlapped by the next.
+  let settleRunning = false;
   const settleLinks = async () => {
-    if (!process.env.MASTER_INBOX_SUPABASE_URL) return;
-    const { settle } = await import("./lib/clients/payment-links");
-    await settle();
+    if (settleRunning) return;
+    if (!process.env.MASTER_INBOX_SUPABASE_URL || !(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT)) return;
+    settleRunning = true;
+    try {
+      const { settle } = await import("./lib/clients/payment-links");
+      await settle();
+    } finally {
+      settleRunning = false;
+    }
   };
   setInterval(() => { settleLinks().catch(() => { /* best effort */ }); }, 180_000).unref?.();
 
@@ -344,7 +377,10 @@ export async function register() {
    * Hourly; a period is billed once however many replicas run it (the period
    * row's claim).
    */
-  const { schedulerAllowed } = await import("./lib/clients/usage-billing/model");
+  const { schedulerAllowed } = await import("./lib/clients/usage-billing/model").catch((e: unknown) => {
+    console.error("[instrumentation] usage billing did not start:", e instanceof Error ? e.message : e);
+    return { schedulerAllowed: () => false };
+  });
   if (schedulerAllowed(process.env)) {
     let usageRunning = false;
     const runUsage = async () => {
@@ -439,7 +475,10 @@ export async function register() {
    * cycle reached its required introductions has its sending campaigns paused, once per cycle, never restarted by
    * itself. Railway only. Without OS_CYCLE_PAUSE=1 it pauses nothing and writes nothing: the log says what it would do.
    */
-  const { cyclePauseScheduled } = await import("./lib/tools/client-health/cycle-pause-model");
+  const { cyclePauseScheduled } = await import("./lib/tools/client-health/cycle-pause-model").catch((e: unknown) => {
+    console.error("[instrumentation] billing-cycle pause did not start:", e instanceof Error ? e.message : e);
+    return { cyclePauseScheduled: () => false };
+  });
   if (cyclePauseScheduled(process.env)) {
     let cycleRunning = false;
     const runCycle = async () => {

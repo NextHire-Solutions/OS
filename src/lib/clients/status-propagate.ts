@@ -236,7 +236,7 @@ export async function propagateStatus(
   } else {
     try {
       const result = await pauseCampaignsForClient(
-        { name: client.name, aliases: client.aliases },
+        { id: client.id, name: client.name, aliases: client.aliases, anClientId },
         { apply: true },
       );
       if (result.error) {

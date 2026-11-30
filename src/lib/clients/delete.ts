@@ -214,7 +214,7 @@ async function planPauses(row: Row): Promise<PausePlan> {
   if (nameKeyShared(mine, theirs)) {
     campaigns.skipped = "another client answers to the same name, so its campaigns could be caught too";
   } else {
-    const dry = await pauseCampaignsForClient({ name: row.name, aliases: row.aliases }, { apply: false });
+    const dry = await pauseCampaignsForClient({ id: row.id, name: row.name, aliases: row.aliases, anClientId: row.an_client_id }, { apply: false });
     if (dry.error) campaigns.error = dry.error;
     else campaigns.count = dry.plan.pausable.length;
   }
@@ -480,7 +480,7 @@ export async function deleteClient(
   if (pp.campaigns.error) failed.push({ what: "Pausing campaigns", error: pp.campaigns.error });
   if (pp.billing.error) failed.push({ what: "Pausing billing", error: pp.billing.error });
   if (!failed.length && !pp.campaigns.skipped && pp.campaigns.count > 0) {
-    const r = await pauseCampaignsForClient({ name: row.name, aliases: row.aliases }, { apply: true });
+    const r = await pauseCampaignsForClient({ id: row.id, name: row.name, aliases: row.aliases, anClientId: row.an_client_id }, { apply: true });
     const bad = r.results.filter((x) => !x.ok);
     if (r.error || bad.length) {
       failed.push({ what: "Pausing campaigns", error: r.error ?? `${bad.length} could not be paused: ${bad.map((b) => b.campaign.name).join(", ")}` });

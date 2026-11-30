@@ -297,16 +297,19 @@ async function campaignsFor(client: ResolvedClient): Promise<ClientOverview["cam
       instantlyRead(() => an.from("instantly_campaign_clients").select("campaign_id")
         .eq("client_id", client.analyticsClientId).eq("excluded", false)),
     ]);
+    // A read that failed is unknown (null), never 0 campaigns or 0 sent (30 Nov audit).
+    if (eb.error || inst.error) return empty;
     const ids = [
       ...((eb.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
       ...((inst.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
     ];
     if (!ids.length) return { total: 0, active: 0, emailsSent: 0, replies: 0, replyRate: null };
 
-    const { data: rows } = await an
+    const { data: rows, error } = await an
       .from("campaigns_unified")
       .select("id, status, lifetime_emails_sent, lifetime_unique_replies")
       .in("id", ids);
+    if (error) return empty;
 
     const list = (rows ?? []) as Array<{
       status: string | null;
@@ -426,9 +429,26 @@ export async function clientRankingsTool(options: {
   const signal = options.signal ?? "behind_target";
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
 
-  const roster = await resolveAll();
+  /*
+   * The counting rules (30 Nov audit): Demo Portal, BrokerStaffer and the other known non-clients are never listed,
+   * and several portals are ONE client — a portal whose client Client Health tracks through another portal is not
+   * "not covered", and an uncovered client is named once, by its client name.
+   */
+  const roster = (await resolveAll()).filter((c) => !isKnownNonClient(c.name));
   const covered = roster.filter((c) => c.clientHealthId);
-  const notCovered = roster.filter((c) => !c.clientHealthId).map((c) => c.name);
+  const masters = await getMasterClientList().then((m) => m.clients).catch(() => []);
+  const masterOf = new Map<string, { id: string; name: string }>();
+  for (const m of masters) for (const l of m.portal.links ?? []) masterOf.set(l.id, { id: m.id, name: m.name });
+  const coveredMasters = new Set(covered.map((c) => masterOf.get(c.id)?.id).filter(Boolean));
+  const notCovered = [...new Set(
+    roster
+      .filter((c) => !c.clientHealthId)
+      .filter((c) => {
+        const m = masterOf.get(c.id);
+        return !m || (!coveredMasters.has(m.id) && !isKnownNonClient(m.name));
+      })
+      .map((c) => masterOf.get(c.id)?.name ?? c.name),
+  )];
 
   let rows: Array<Record<string, unknown>>;
   try {

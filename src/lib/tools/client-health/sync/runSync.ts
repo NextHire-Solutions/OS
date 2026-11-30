@@ -115,6 +115,8 @@ export interface RunContext {
   todayET: string;
   todayInstantlyByCampaign: Map<string, number>;
   todayBisonByCampaign: Map<string, number>;
+  /** Campaigns whose daily figures could not be read this run: their clients' "today" is unknown, not 0. */
+  unreadableCampaigns: Set<string>;
 }
 
 export interface RunSyncOptions {
@@ -130,6 +132,7 @@ export function newRunContext(opts: RunSyncOptions = {}): RunContext {
     todayET: todayInET(),
     todayInstantlyByCampaign: new Map(),
     todayBisonByCampaign: new Map(),
+    unreadableCampaigns: new Set(),
   };
 }
 
@@ -143,6 +146,14 @@ export async function runSync(opts: RunSyncOptions = {}): Promise<SyncResult> {
   result.instantly = await runInstantly(ctx);
   result.bison = await runBison(ctx);
   result.corofy = await runCorofy(ctx);
+  /*
+   * Today's emails are the two sources' sum, so a source that failed would write the other one alone (Instantly-only
+   * is 0 today) over every client's figure. Kept as last written instead; the next good run writes it.
+   */
+  if (!result.instantly.ok || !result.bison.ok) {
+    console.warn(`[today-emails] skipped: ${!result.instantly.ok ? 'instantly' : 'bison'} step failed this run`);
+    return result;
+  }
   await updateClientsTodayEmails(ctx).catch((e) =>
     console.warn(`[today-emails] writeback failed: ${(e as Error).message}`),
   );
@@ -157,6 +168,8 @@ async function updateClientsTodayEmails(ctx: RunContext): Promise<void> {
   if (!clients) return;
   let written = 0;
   for (const c of clients as { id: string; instantly_campaign_ids: string[]; bison_campaign_ids: string[] }[]) {
+    // A campaign that couldn't be read leaves this client's figure as it was (a partial sum looks like a drop).
+    if ([...(c.instantly_campaign_ids ?? []), ...(c.bison_campaign_ids ?? [])].some((id) => ctx.unreadableCampaigns.has(id))) continue;
     let total = 0;
     for (const cid of c.instantly_campaign_ids ?? []) total += ctx.todayInstantlyByCampaign.get(cid) ?? 0;
     for (const cid of c.bison_campaign_ids ?? []) total += ctx.todayBisonByCampaign.get(cid) ?? 0;
@@ -433,6 +446,7 @@ export async function runInstantly(ctx: RunContext): Promise<SyncResult['instant
          */
         console.warn(`daily-analytics failed for ${cid}:`, (err as Error).message);
         unreadable.add(cid);
+        ctx.unreadableCampaigns.add(cid);
       }
     }
 
@@ -485,6 +499,14 @@ export async function runBison(ctx: RunContext): Promise<SyncResult['bison']> {
     const campaigns = await listBisonCampaigns();
 
     const existingById = await loadPreviousStatuses(sb, 'bison_campaigns');
+    /*
+     * An EMPTY campaign list is a failed answer, not every campaign gone (audit, 30 Nov): the relink below would set
+     * every client's bison_campaign_ids to [] — the screens, Play/Pause and the billing-cycle pause then see no
+     * campaigns — until the next good run. Refused while campaigns are on file.
+     */
+    if (campaigns.length === 0 && existingById.size > 0) {
+      throw new Error(`EmailBison listed no campaigns (${existingById.size} on file); nothing relinked`);
+    }
 
     const campaignRows = campaigns.map((c) => bisonCampaignRow(c, existingById.get(c.uuid), ctx.now));
     if (campaignRows.length > 0) {
@@ -545,6 +567,7 @@ export async function runBison(ctx: RunContext): Promise<SyncResult['bison']> {
         // A failed fetch is not zero sends — see the Instantly job.
         console.warn(`bison daily-stats failed for ${cid} (int_id=${intId}):`, (err as Error).message);
         unreadable.add(cid);
+        ctx.unreadableCampaigns.add(cid);
       }
     }
 
@@ -864,6 +887,26 @@ export function interestedByCampaign(rows: CorofyIntro[]): Map<string, number> {
   return out;
 }
 
+type StoredTotals = { total_intros_corofy?: number | null; total_interested_corofy?: number | null };
+
+/**
+ * An EMPTY feed while clients already hold introductions is a failed answer, not every introduction deleted at once
+ * (Nov 2026): the passes below write every client × week from the list, zeros included, so it would wipe the counts
+ * and every billing cycle until the next good run. Introductions are history and never all disappear; refuse instead.
+ */
+export function refuseEmptyFeed(
+  label: string,
+  rows: readonly unknown[],
+  clients: readonly StoredTotals[] | null,
+  column: keyof StoredTotals,
+): void {
+  if (rows.length > 0 || !clients) return;
+  const stored = clients.reduce((n, c) => n + (Number(c[column]) || 0), 0);
+  if (stored > 0) {
+    throw new Error(`Corofy ${label} feed returned no rows while clients hold ${stored}; nothing written`);
+  }
+}
+
 export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> {
   if (!corofyConfigured()) {
     return { ok: true, skipped: true };
@@ -889,7 +932,8 @@ export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> 
     // intros_since_last_billing (see the second pass below).
     const { data: clients } = await sb
       .from('clients')
-      .select('id, name, billing_anchor_date, billing_interval, billing_interval_days, start_date');
+      .select('id, name, billing_anchor_date, billing_interval, billing_interval_days, start_date, total_intros_corofy, total_interested_corofy');
+    refuseEmptyFeed('Introduction', intros, clients as StoredTotals[] | null, 'total_intros_corofy');
     const matchedNormalized = new Set<string>();
     if (clients) {
       for (const c of clients as { id: string; name: string }[]) {
@@ -969,6 +1013,7 @@ export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> 
     let interestedTotal = 0;
     try {
       const interestedRows = await listCorofyIntros('Interested');
+      refuseEmptyFeed('Interested', interestedRows, clients as StoredTotals[] | null, 'total_interested_corofy');
       interestedTotal = interestedRows.length;
       const interestedBuckets = bucketByNameWeek(interestedRows, validWeekSet);
       if (clients) {

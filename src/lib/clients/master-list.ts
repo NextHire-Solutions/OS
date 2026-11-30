@@ -21,8 +21,8 @@ import type { ClientStatus } from "./client-status";
 import { portalPeopleByMiId } from "./master-lookup";
 import { listOsClients, type OsClient } from "./os-clients";
 import { osTable } from "./os-db";
-import { portalsFor, type MiPortalRow } from "./people";
-import { clientPortalLinks, linkedRows, type PortalSourceRow } from "./portal-links.ts";
+import { type MiPortalRow } from "./people";
+import { clientPortalLinks, linkedRows, ownPortalRows, type PortalSourceRow } from "./portal-links.ts";
 import { keyOf } from "./roster";
 import { EMPTY_COVERAGE, type Coverage } from "./coverage";
 import { listCoverage } from "./coverage-db";
@@ -256,17 +256,27 @@ export function laterDay(entered: string | null | undefined, recorded: string | 
   return entered.slice(0, 10) > recorded.slice(0, 10) ? entered : recorded;
 }
 
-async function readHistory(): Promise<Map<string, StatusChange[]>> {
-  const { data, error } = await osTable("os_client_status_history")
-    .select("os_client_id, from_status, to_status, changed_at")
-    .order("changed_at", { ascending: true })
-    .limit(10000);
-  if (error) throw new Error(error.message);
+export async function readHistory(): Promise<Map<string, StatusChange[]>> {
   const out = new Map<string, StatusChange[]>();
-  for (const r of (data ?? []) as unknown as { os_client_id: string; from_status: string | null; to_status: string; changed_at: string }[]) {
-    const list = out.get(r.os_client_id) ?? [];
-    list.push({ from: r.from_status, to: r.to_status, at: r.changed_at });
-    out.set(r.os_client_id, list);
+  /*
+   * Paged, oldest first, by (changed_at, id): the server answers at most 1,000 rows a request whatever `.limit` asks,
+   * and oldest-first those it dropped were the NEWEST changes — statusSince and the pause, churn and reactivation
+   * dates would have gone stale once the history passed 1,000 rows.
+   */
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await osTable("os_client_status_history")
+      .select("id, os_client_id, from_status, to_status, changed_at")
+      .order("changed_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as unknown as { os_client_id: string; from_status: string | null; to_status: string; changed_at: string }[];
+    for (const r of rows) {
+      const list = out.get(r.os_client_id) ?? [];
+      list.push({ from: r.from_status, to: r.to_status, at: r.changed_at });
+      out.set(r.os_client_id, list);
+    }
+    if (rows.length < 1000) break;
   }
   return out;
 }
@@ -385,13 +395,15 @@ async function load(): Promise<MasterClientList> {
     const changes = history?.get(c.id) ?? [];
     const life = lifecycleDates(changes);
 
-    // Master Inbox: every portal the client has, summed (a client can run two markets).
-    const mine = (portals ? portalsFor(c, portals) : []) as (MiPortalRow & { portal_token: string | null })[];
+    // Master Inbox: every portal the client has, summed (a client can run two markets) — its linked row first, then by
+    // name, never another client's linked row (portal-links.ts ownPortalRows).
+    const elsewhere = linkedElsewhere(c.id);
+    const mine = portals ? ownPortalRows({ name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, portals, elsewhere) : [];
     const sum = (k: "team" | "agents" | "dnc") =>
       people && portals ? mine.reduce((n, p) => n + (people.get(p.id)?.[k] ?? 0), 0) : null;
     const introList = mine.map((p) => intros?.get(p.id)).filter(Boolean) as { count: number; lastAt: string | null; notInPortal?: number; candidates?: number }[];
     // The Portal buttons: the NEW portal, for the client's own portals (portal-links.ts, 24 Nov). No token leaves the server.
-    const own = clientPortalLinks({ id: c.id, name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, (portals ?? []) as PortalSourceRow[], linkedElsewhere(c.id));
+    const own = clientPortalLinks({ id: c.id, name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, (portals ?? []) as PortalSourceRow[], elsewhere);
 
     // Client Health
     const interval = (str(h?.billing_interval) ?? "biweekly") as BillingInterval;
@@ -518,4 +530,9 @@ async function load(): Promise<MasterClientList> {
  * spans six databases, and the numbers it shows move on a sync cadence, not by
  * the second. Edits invalidate it (see the clients edit route).
  */
-export const getMasterClientList = ttlCache(load, { ttlMs: 60_000, staleMs: 300_000, key: () => "master-client-list", shared: "master-client-list" });
+export const getMasterClientList = ttlCache(load, {
+  ttlMs: 60_000, staleMs: 300_000, key: () => "master-client-list", shared: "master-client-list",
+  // A cold load is ~15 s (instrumentation.ts). Under the 12 s default the watchdog dropped every slow load's answer —
+  // and the stale copy with it — so Clients, Commissions and the assistant waited for a full reload each time.
+  inflightTimeoutMs: 60_000,
+});

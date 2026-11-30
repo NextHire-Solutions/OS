@@ -110,5 +110,13 @@ export async function listCorofyIntros(label?: CorofyLabel): Promise<CorofyIntro
   } catch {
     throw new Error(`${what} returned ${r.body.length} bytes that are not JSON: ${r.body.slice(0, 120)}`);
   }
-  return json.intros ?? [];
+  /*
+   * AN ANSWER WITHOUT A LIST IS NOT "NO INTRODUCTIONS" (Nov 2026). The sync writes every client × week from this list,
+   * zeros included, so `{ ok: false }` or a body with no `intros` read as [] wiped every client's introductions and
+   * billing-cycle counts until the next good run. Since the standalone app was switched off this is the live writer.
+   */
+  if (json?.ok !== true || !Array.isArray(json.intros)) {
+    throw new Error(`${what} did not return a list of introductions (ok: ${String(json?.ok)}): ${r.body.slice(0, 120)}`);
+  }
+  return json.intros;
 }

@@ -168,8 +168,10 @@ export function toPayload(
     ...(form.editingId === null ? { weekly_target: PLAN_DEFAULT_TARGET[form.plan] } : {}),
     monthly_target: form.monthlyTarget,
     start_date: form.startDate || null,
-    instantly_campaign_ids: autoMatchCampaignIds(name, instantly),
-    bison_campaign_ids: autoMatchCampaignIds(name, bison),
+    // With the client's aliases, as the sync's relink matches (audit M1): by name alone, saving an edit unlinked every
+    // campaign named by an alias ("Douglas Elliman LA …") until the next sync relinked it.
+    instantly_campaign_ids: autoMatchCampaignIds(name, instantly, form.aliases),
+    bison_campaign_ids: autoMatchCampaignIds(name, bison, form.aliases),
     billing_anchor_date: form.billingAnchorDate || null,
     billing_interval: form.billingInterval,
     billing_interval_days: parseIntervalDays(form),

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createAdminSupabase } from "@/lib/supabase/admin";
-import { getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
+import { analyticsTeamId, getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
 import { getSupabase as getClientHealthSupabase } from "@/lib/tools/client-health/supabase";
 
 import { findClient } from "./identity.ts";
@@ -99,14 +99,20 @@ export async function campaignCopyTool(clientQuery: string, options: { includeVa
       .limit(40);
     if (!options.includeVariants) q = q.eq("is_variant", false);
     const { data, error } = await q;
-    if (error) return [];
+    // Unreadable is said, never "no sequence steps" (30 Nov audit).
+    if (error) throw new Error(`Campaign Analytics could not be read: ${describeDbError(error)}`);
     return (data ?? []) as Array<Record<string, unknown>>;
   };
 
-  const [ebSteps, instSteps] = await Promise.all([
-    readSteps("sequence_steps", ids.emailBison),
-    readSteps("instantly_sequence_steps", ids.instantly),
-  ]);
+  let ebSteps: Array<Record<string, unknown>>, instSteps: Array<Record<string, unknown>>;
+  try {
+    [ebSteps, instSteps] = await Promise.all([
+      readSteps("sequence_steps", ids.emailBison),
+      readSteps("instantly_sequence_steps", ids.instantly),
+    ]);
+  } catch (e) {
+    return { client: match.name, error: e instanceof Error ? e.message : String(e) };
+  }
 
   const steps = [
     ...ebSteps.map((s) => ({ platform: "emailbison" as const, row: s })),
@@ -160,22 +166,44 @@ export async function recentRepliesTool(options: { client?: string; label?: stri
      * newest 400 would make "their last reply" mean "their last reply among
      * some of their threads".
      */
-    const { data } = await mi
+    const { data, error } = await mi
       .from("threads").select("id").eq("client_id", match.id)
       .order("updated_at", { ascending: false }).limit(400);
+    if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
     threadIds = ((data ?? []) as Array<{ id: string }>).map((t) => t.id);
     if (!threadIds.length) return { client: clientName, replies: [], note: "This client has no threads." };
   }
 
   // A label narrows to a kind of reply — "the last interested lead".
   if (options.label) {
-    const { data } = await mi
-      .from("v_reply_labels").select("thread_id")
-      .ilike("label_name", options.label)
-      .order("labelled_at", { ascending: false })
-      .limit(400);
-    const labelled = ((data ?? []) as Array<{ thread_id: string }>).map((r) => r.thread_id);
-    threadIds = threadIds ? threadIds.filter((id) => labelled.includes(id)) : labelled;
+    let labelled: string[];
+    if (threadIds) {
+      /*
+       * The client's OWN threads with that label (30 Nov audit). It used to take the business's newest 400 labels and
+       * keep the client's among them — about six days of labels — so a client whose last Interested reply was a week
+       * old got "No replies match that label". 150 ids a read keeps the URL short.
+       */
+      const hits: Array<{ thread_id: string; labelled_at: string | null }> = [];
+      for (let i = 0; i < threadIds.length; i += 150) {
+        const { data, error } = await mi
+          .from("v_reply_labels").select("thread_id, labelled_at")
+          .ilike("label_name", options.label)
+          .in("thread_id", threadIds.slice(i, i + 150));
+        if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
+        hits.push(...((data ?? []) as typeof hits));
+      }
+      hits.sort((a, b) => String(b.labelled_at ?? "").localeCompare(String(a.labelled_at ?? "")));
+      labelled = [...new Set(hits.map((r) => r.thread_id))];
+    } else {
+      const { data, error } = await mi
+        .from("v_reply_labels").select("thread_id")
+        .ilike("label_name", options.label)
+        .order("labelled_at", { ascending: false })
+        .limit(400);
+      if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
+      labelled = ((data ?? []) as Array<{ thread_id: string }>).map((r) => r.thread_id);
+    }
+    threadIds = labelled;
     if (!threadIds.length) {
       return { client: clientName, label: options.label, replies: [], note: "No replies match that label in the recent window." };
     }
@@ -213,10 +241,9 @@ export async function recentRepliesTool(options: { client?: string; label?: stri
 /**
  * Which mailboxes are bouncing, worst first.
  *
- * Ordered and limited IN THE DATABASE. Reading 1,805 senders to sort them here
- * would stop at 1,000 and call the worst of that slice the worst overall —
- * and the fleet's actual problem inboxes are exactly the tail that would be
- * cut off.
+ * Every qualifying inbox is read, PAGED: one plain read of the senders would
+ * stop at 1,000 and call the worst of that slice the worst overall — and the
+ * fleet's actual problem inboxes are exactly the tail that would be cut off.
  *
  * A bounce RATE needs volume behind it: one bounce from two sends is 50% and
  * means nothing, so anything under `minSent` is excluded and the threshold is
@@ -226,16 +253,28 @@ export async function inboxDeliverabilityTool(options: { minSent?: number; limit
   const minSent = Math.max(options.minSent ?? 200, 1);
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
 
-  const { data, error } = await db
-    .analytics()
-    .from("sender_emails")
-    .select("email, domain, status, lifetime_sent, lifetime_bounced, lifetime_replied")
-    .gte("lifetime_sent", minSent)
-    .order("lifetime_bounced", { ascending: false })
-    .limit(limit * 4);
-  if (error) return { error: `Analytics could not be read: ${describeDbError(error)}` };
+  /*
+   * Our team's inboxes EmailBison still has (archived_at: deleted there, kept for history — as the Inboxes page), and
+   * EVERY one that qualifies, paged (30 Nov audit). Taking the 4×limit with the most bounces and ranking those by rate
+   * left out a high-rate inbox with fewer bounces — exactly the one the question is about.
+   */
+  const an = db.analytics();
+  const data: Array<Record<string, unknown>> = [];
+  for (let from = 0; from < 50_000; from += 1000) {
+    const { data: page, error } = await an
+      .from("sender_emails")
+      .select("email, domain, status, lifetime_sent, lifetime_bounced, lifetime_replied")
+      .eq("team_id", analyticsTeamId())
+      .is("archived_at", null)
+      .gte("lifetime_sent", minSent)
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (error) return { error: `Analytics could not be read: ${describeDbError(error)}` };
+    data.push(...((page ?? []) as Array<Record<string, unknown>>));
+    if ((page ?? []).length < 1000) break;
+  }
 
-  const rows = ((data ?? []) as Array<Record<string, unknown>>)
+  const rows = data
     .map((r) => {
       const sent = (r.lifetime_sent as number) ?? 0;
       const bounced = (r.lifetime_bounced as number) ?? 0;
@@ -257,7 +296,7 @@ export async function inboxDeliverabilityTool(options: { minSent?: number; limit
     worst: rows,
     note:
       `Ranked by bounce rate among inboxes that have sent at least ${minSent} emails — a rate on a ` +
-      `handful of sends is noise. Ordered in the database, so these are the worst of the whole fleet.`,
+      `handful of sends is noise. Every qualifying inbox EmailBison still has was ranked, so these are the worst of the whole fleet.`,
   };
 }
 
@@ -285,12 +324,14 @@ export async function clientCommercialsTool(clientQuery: string) {
     return { client: match.name, notLinked: "client_health", note: "Not tracked in Client Health, so its plan and billing are unavailable." };
   }
 
-  const { data } = await db
+  const { data, error } = await db
     .clientHealth()
     .from("clients")
     .select("plan, campaign_size, billing_interval, billing_interval_days, billing_anchor_date, start_date, weekly_target, monthly_target, client_paused, time_zone")
     .eq("id", match.clientHealthId)
     .maybeSingle();
+  // Unreadable is said, never "no record" (30 Nov audit).
+  if (error) return { client: match.name, error: `Client Health could not be read: ${describeDbError(error)}` };
   if (!data) return { client: match.name, note: "No Client Health record found." };
 
   const r = data as Record<string, unknown>;

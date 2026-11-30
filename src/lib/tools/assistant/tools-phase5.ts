@@ -3,6 +3,8 @@ import "server-only";
 import { getSupabase as getClientHealthSupabase } from "@/lib/tools/client-health/supabase";
 import { getCorofySupabase as getAgentSearchSupabase } from "@/lib/tools/corofy/supabase";
 
+import { weekKey } from "@/lib/tools/client-health/derive";
+
 import { findClient, resolveAll } from "./identity.ts";
 import { readOnly } from "./read-only.ts";
 
@@ -40,7 +42,7 @@ interface WeekRow {
  * past the 1,000 cap. Paged so a longer window does not silently become a
  * shorter one.
  */
-async function weeksSince(weeks: number): Promise<{ rows: WeekRow[]; truncated: boolean }> {
+async function weeksSince(weeks: number): Promise<{ rows: WeekRow[]; truncated: boolean; error?: string }> {
   const since = new Date(Date.now() - weeks * 7 * 86_400_000).toISOString().slice(0, 10);
   const ch = db.clientHealth();
   const out: WeekRow[] = [];
@@ -54,7 +56,8 @@ async function weeksSince(weeks: number): Promise<{ rows: WeekRow[]; truncated: 
       .order("week_key", { ascending: false })
       .order("client_id", { ascending: true }) // a unique order, or pages can skip / repeat rows
       .range(from, from + 999);
-    if (error) break;
+    // Unreadable is said, never a short or empty window passed off as the sending (30 Nov audit).
+    if (error) return { rows: [], truncated: false, error: `Client Health could not be read: ${(error as { message?: string }).message ?? String(error)}` };
     const rows = (data ?? []) as unknown as WeekRow[];
     out.push(...rows);
     if (rows.length < 1000) break;
@@ -95,7 +98,8 @@ export async function sendingVolumeTool(options: { weeks?: number; client?: stri
     clientHealthId = match.clientHealthId;
   }
 
-  const { rows, truncated } = await weeksSince(weeks);
+  const { rows, truncated, error } = await weeksSince(weeks);
+  if (error) return { client: clientName, error };
   const scoped = clientHealthId ? rows.filter((r) => String(r.client_id) === clientHealthId) : rows;
 
   const byWeek = new Map<string, { emails: number; replies: number; intros: number; clients: Set<string> }>();
@@ -110,21 +114,23 @@ export async function sendingVolumeTool(options: { weeks?: number; client?: stri
   }
 
   const ordered = [...byWeek.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  const newest = ordered[0]?.[0];
+  // Only the RUNNING week is partial (30 Nov audit): on a Monday before the sync writes it, the newest row is last
+  // week, complete — and client_report took the week before as "the last full week".
+  const running = weekKey(new Date());
 
   return {
     client: clientName,
-    weeks: ordered.map(([week, b], i) => ({
+    weeks: ordered.map(([week, b]) => ({
       week,
       emails: b.emails,
       replies: b.replies,
       intros: b.intros,
       replyRate: b.emails > 0 ? Number((b.replies / b.emails).toFixed(4)) : null,
       clients: b.clients.size,
-      ...(i === 0 && week === newest ? { partial: true } : {}),
+      ...(week === running ? { partial: true } : {}),
     })),
     ...(truncated ? { truncated: true } : {}),
-    note: "The newest week is marked partial — it is still running, so it is not comparable with the weeks before it.",
+    note: "The running week, when present, is marked partial — it is not comparable with the weeks before it.",
   };
 }
 
@@ -145,7 +151,8 @@ export async function clientReplyRatesTool(options: { weeks?: number; best?: boo
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
   const minEmails = Math.max(options.minEmails ?? 1000, 1);
 
-  const [{ rows }, roster] = await Promise.all([weeksSince(weeks), resolveAll()]);
+  const [{ rows, error }, roster] = await Promise.all([weeksSince(weeks), resolveAll()]);
+  if (error) return { error };
   const nameByHealthId = new Map(roster.filter((c) => c.clientHealthId).map((c) => [c.clientHealthId as string, c.name]));
 
   const totals = new Map<string, { emails: number; replies: number; intros: number }>();

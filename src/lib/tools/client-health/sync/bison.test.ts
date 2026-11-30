@@ -50,6 +50,25 @@ test("listBisonCampaigns walks pages up to meta.last_page, trimming the trailing
   assert.equal(calls[0].href, "https://bison.example/api/campaigns?page=1");
 });
 
+// 15 campaigns a page: the old 50-page cap stopped at 750 and the relink unlinked every campaign past it (audit M8).
+test("more than 50 pages are all read", async () => {
+  const calls = stub((url) => {
+    const page = Number(url.searchParams.get("page"));
+    return { body: { data: [{ id: page, uuid: `u${page}`, name: `P${page}` }], meta: { current_page: page, last_page: 60 } } };
+  });
+  const all = await listBisonCampaigns();
+  assert.equal(all.length, 60);
+  assert.equal(calls.length, 60);
+});
+
+test("reaching the page guard with pages left is an error, never a short list", async () => {
+  stub((url) => {
+    const page = Number(url.searchParams.get("page"));
+    return { body: { data: [{ id: page, uuid: `u${page}`, name: `P${page}` }], meta: { current_page: page, last_page: 9 } } };
+  });
+  await assert.rejects(listBisonCampaigns(5), /has 9 pages, more than the 5 read/);
+});
+
 test("a page with no meta ends the walk", async () => {
   const calls = stub(() => ({ body: { data: [{ id: 1, uuid: "u1", name: "P1" }] } }));
   await listBisonCampaigns();

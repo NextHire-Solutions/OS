@@ -164,7 +164,8 @@ async function countByClient(table: string): Promise<Map<string, number>> {
   const db = getMasterInboxSupabase();
   const out = new Map<string, number>();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from(table).select("client_id").range(from, from + 999);
+    // Ordered by id: offset pages with no unique order can skip or repeat rows while portals add and remove people.
+    const { data, error } = await db.from(table).select("client_id").order("id").range(from, from + 999);
     if (error) throw new Error(`${table}: ${error.message}`);
     for (const r of (data ?? []) as { client_id: string }[]) out.set(r.client_id, (out.get(r.client_id) ?? 0) + 1);
     if ((data ?? []).length < 1000) break;

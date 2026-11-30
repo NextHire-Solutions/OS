@@ -121,10 +121,12 @@ export async function outcomesTool(options: { days?: number; client?: string } =
  */
 export async function mlsCoverageTool() {
   const as = db.agentSearch();
-  const [{ data: monitor }, { data: refresh }] = await Promise.all([
+  const [{ data: monitor, error }, { data: refresh, error: refreshError }] = await Promise.all([
     as.from("mls_monitor_state").select("email, mls, total, scanned_at").limit(100),
     as.from("refresh_state").select("email, last_refreshed_at, last_status, last_message").limit(100),
   ]);
+  // Unreadable is said, never "no account monitors any MLS" (30 Nov audit).
+  if (error) return { error: `Agent Search could not be read: ${describeDbError(error)}` };
 
   const refreshByEmail = new Map(
     ((refresh ?? []) as Array<Record<string, unknown>>).map((r) => [String(r.email), r]),
@@ -150,6 +152,7 @@ export async function mlsCoverageTool() {
 
   return {
     accounts,
+    ...(refreshError ? { refreshUnavailable: `The refresh state could not be read (${describeDbError(refreshError)}), so lastRefreshedAt / lastStatus are unknown, not empty.` } : {}),
     note:
       "One row per monitored account, with the MLS areas it watches and the agent count in each. " +
       "`lastStatus` is the most recent refresh of that account's monitor.",

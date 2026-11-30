@@ -127,10 +127,17 @@ const loadRoster = ttlCache(async (): Promise<Roster> => {
   {
     const admin = createAdminSupabase();
 
-    const [{ data: miRows }, aliasRows] = await Promise.all([
+    const [{ data: miRows, error: miError }, aliasRows] = await Promise.all([
       admin.from("clients").select("id, name").order("name"),
       osTable("os_client_aliases").select("client_id, source, alias"),
     ]);
+    /*
+     * The roster itself, and the aliases that link it, must be read — or the lookup fails and nothing is kept (30 Nov
+     * audit). Before, a failed read became an EMPTY roster held for ten minutes: every tool answered "No client named
+     * X" long after Master Inbox was back.
+     */
+    if (miError) throw new Error(`Master Inbox's client list could not be read: ${miError.message}`);
+    if (aliasRows.error) throw new Error(`The client aliases (os_client_aliases) could not be read: ${aliasRows.error.message}`);
 
     const aliases = new Map<ProductKey, Map<string, string>>([
       ["analytics", new Map()],
@@ -196,6 +203,11 @@ const loadRoster = ttlCache(async (): Promise<Roster> => {
     return { clients, analyticsByClientId, healthByName, searchByName, aliases };
   }
 }, { ttlMs: 10 * 60 * 1000 });
+
+/** Tests only: forget the cached roster. */
+export function _resetRosterCache(): void {
+  loadRoster.invalidate();
+}
 
 async function safe<T>(fn: () => Promise<T[]>): Promise<T[]> {
   try {

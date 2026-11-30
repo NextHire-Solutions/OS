@@ -273,7 +273,8 @@ export async function clientReportTool(query: string, opts: { billing?: boolean;
     introductionSetup: intro ? {
       introducedTo: (intro as { territories?: Array<{ person: string; covers: string[] }> }).territories
         ?.map((t) => (t.covers?.length ? `${t.person} (${t.covers.join(", ")})` : t.person)) ?? null,
-      byTerritory: Array.isArray((intro as { byTerritory?: unknown }).byTerritory),
+      // client_introduction has no byTerritory field: a client introduces by territory when someone covers a place.
+      byTerritory: ((intro as { territories?: Array<{ covers?: string[] }> }).territories ?? []).some((t) => (t.covers ?? []).length > 0),
       text: (intro as { whatIsSent?: string }).whatIsSent ?? null,
     } : null,
     ...(withScrapes ? { latestScrapes: ((scrape as { batches?: unknown[] } | null)?.batches ?? []).slice(0, 3) } : {}),

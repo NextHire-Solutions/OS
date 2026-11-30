@@ -68,16 +68,20 @@ export async function campaignsForClientTool(clientQuery: string, options: { act
     // Instantly switched off in Campaign Analytics (instantly-switch.ts): answers empty.
     instantlyRead(() => an.from("instantly_campaign_clients").select("campaign_id").eq("client_id", match.analyticsClientId).eq("excluded", false)),
   ]);
+  // A read that failed is said, never "0 campaigns" (30 Nov audit).
+  const unread = eb.error ?? inst.error;
+  if (unread) return { client: match.name, error: `Campaign Analytics could not be read: ${describeDbError(unread)}` };
   const ids = [
     ...((eb.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
     ...((inst.data ?? []) as Array<{ campaign_id: string | number }>).map((r) => String(r.campaign_id)),
   ];
   if (!ids.length) return { client: match.name, campaigns: [], total: 0 };
 
-  const { data } = await an
+  const { data, error } = await an
     .from("campaigns_unified")
     .select("id, name, platform, status, total_leads, lifetime_emails_sent, lifetime_unique_replies, max_emails_per_day")
     .in("id", ids);
+  if (error) return { client: match.name, error: `Campaign Analytics could not be read: ${describeDbError(error)}` };
   // New-lead caps live on EmailBison's own campaign rows (5 Oct: "what is the sending limit").
   const ebIds = ((data ?? []) as Array<Record<string, unknown>>).filter((r) => r.platform === "emailbison").map((r) => Number(r.id)).filter(Number.isFinite);
   const caps = new Map<string, number | null>();

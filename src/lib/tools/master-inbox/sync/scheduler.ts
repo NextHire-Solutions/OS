@@ -81,10 +81,16 @@ const JOBS: Record<string, () => Promise<unknown>> = {
 
 async function tick(s: SchedulerState, now = new Date()): Promise<void> {
   const minute = minuteKey(now);
-  if (minute === s.lastMinute) return;
+  if (minute <= s.lastMinute) return;
+  /*
+   * Every minute since the last tick, not only this one (audit J13): setInterval drifts later on a busy event loop,
+   * and a tick that jumps from :04:59.9 to :06:00.1 never looked at :05, so that release run was skipped. Capped at
+   * the longest cadence, so a long stall runs each job once rather than once per missed slot.
+   */
+  const span = s.lastMinute < 0 ? 1 : Math.min(minute - s.lastMinute, 30);
   s.lastMinute = minute;
 
-  for (const job of dueMasterInboxJobs(now, 1)) {
+  for (const job of dueMasterInboxJobs(now, span)) {
     const run = JOBS[job];
     if (!run || s.running.has(job)) continue;
     s.running.add(job);

@@ -66,16 +66,21 @@ export async function getChat(
     .maybeSingle();
   if (!chatRow) return null;
 
+  /*
+   * The NEWEST 400, shown oldest first (30 Nov audit). Read ascending with a limit, a chat past 400 messages showed —
+   * and sent the model as its history — its first 400, never the question just asked or anything after it.
+   */
   const { data: messageRows } = await osTable("os_assistant_messages")
     .select("id, role, content, tool_calls, created_at, error")
     .eq("chat_id", chatId)
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
     .limit(400);
 
   const row = chatRow as Record<string, unknown>;
   return {
     chat: { id: String(row.id), title: String(row.title), updatedAt: String(row.updated_at) },
-    messages: ((messageRows ?? []) as Array<Record<string, unknown>>).map((m) => ({
+    messages: ((messageRows ?? []) as Array<Record<string, unknown>>).reverse().map((m) => ({
       id: Number(m.id),
       role: m.role as "user" | "assistant",
       content: String(m.content ?? ""),

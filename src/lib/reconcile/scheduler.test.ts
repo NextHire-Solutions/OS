@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
-import { bootCheck, tickOnce, type ReconcileTickDeps } from "./scheduler";
+import { bootCheck, ensureReconcileScheduler, stopReconcileScheduler, tickOnce, type ReconcileTickDeps } from "./scheduler";
 
 /*
  * The decision table for the drift check's clock.
@@ -131,4 +131,36 @@ test("bootCheck: a failing check is reported, not thrown, and frees the slot", a
   const r = await bootCheck({ run: async () => { throw new Error("db down"); } }, state);
   assert.equal(r, "error");
   assert.equal(state.running, false);
+});
+
+/*
+ * Audit 30 Nov (23 Nov roster M2): the last run lives in the process, so every deploy after the hour used to run the
+ * day's check again — and, with sending on, post the day's alert again. A process started after the hour waits for
+ * tomorrow; one started before (or during) it runs at the hour as ever. The clock is mocked: nothing real is started.
+ */
+test("a process started after today's hour does not run today's check again; one started before it does", async () => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const saved = process.env.OS_RECONCILE_ALERT_ENABLED;
+  process.env.OS_RECONCILE_ALERT_ENABLED = "1";
+  const slot = () => (globalThis as unknown as Record<symbol, { lastRanAt: Date | null; running: boolean }>)[Symbol.for("brokerstaffer.reconcile.alert.scheduler")];
+  try {
+    // Deployed at 16:20 UTC: the 13:00 run happened in the old process.
+    assert.equal(ensureReconcileScheduler(at("2026-11-30T16:20:00Z")), "started");
+    const late = spy();
+    assert.equal(await tickOnce(at("2026-11-30T16:25:00Z"), late.deps, slot()), "not-due");
+    assert.equal(late.calls.length, 0);
+    assert.equal(await tickOnce(at("2026-12-01T13:00:00Z"), late.deps, slot()), "ran", "tomorrow's runs as usual");
+    stopReconcileScheduler();
+
+    // Deployed at 09:00 UTC: today's run is still to come.
+    assert.equal(ensureReconcileScheduler(at("2026-11-30T09:00:00Z")), "started");
+    const early = spy();
+    assert.equal(await tickOnce(at("2026-11-30T13:00:00Z"), early.deps, slot()), "ran");
+    stopReconcileScheduler();
+  } finally {
+    stopReconcileScheduler();
+    mock.timers.reset();
+    if (saved === undefined) delete process.env.OS_RECONCILE_ALERT_ENABLED;
+    else process.env.OS_RECONCILE_ALERT_ENABLED = saved;
+  }
 });

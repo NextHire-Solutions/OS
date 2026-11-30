@@ -8,7 +8,7 @@ import { ROSTER, matchRoster, type CanonicalClient } from "./roster";
 import { indexById, indexByName, pickFor, keysForClient } from "./tool-index";
 import { keyOf } from "./roster";
 import { getMasterInboxSupabase } from "@/lib/tools/master-inbox/supabase";
-import { publicPortalUrl } from "@/lib/tools/master-inbox/portals/public-url";
+import { newPortalPath } from "@/lib/tools/master-inbox/portals/public-url";
 import { listOsClients, type OsClient } from "./os-clients";
 import { osTable } from "./os-db";
 import { latestStatusMoments, type StatusMoment } from "./status-history";
@@ -222,7 +222,7 @@ export async function getClientsOverview(): Promise<ClientsOverview> {
      * "BHGRE Base Camp" finds a tool row spelled "BHGRE Basecamp", and for an
      * os_clients spine they come from the database rather than the source file.
      */
-    const portalToken = keysForClient(client)
+    const portalId = keysForClient(client)
       .map((k) => portalByKey.get(k))
       .find(Boolean);
 
@@ -265,7 +265,8 @@ export async function getClientsOverview(): Promise<ClientsOverview> {
             ],
           },
       },
-      portalUrl: publicPortalUrl(portalToken),
+      // The NEW portal by id (24 Nov): never the old login-free token address.
+      portalUrl: portalId ? newPortalPath(portalId) : null,
       health: {
         present: !!hr,
         plan: str(hr?.plan),
@@ -399,7 +400,8 @@ async function readClientHealth(): Promise<ToolRead> {
 }
 
 /*
- * Portal token per client, read straight from the Master Inbox table.
+ * The live portal per client (its Master Inbox row id), read straight from the Master Inbox table. The token stays on
+ * the server: the link is the new portal's address (24 Nov), not the old login-free one.
  *
  * The roster already reads Master Inbox through /api/clients/intro-stats, but
  * that endpoint returns reply counts and no token, and the token is the only
@@ -416,13 +418,13 @@ async function readPortalTokens(): Promise<Map<string, string>> {
     const db = getMasterInboxSupabase();
     const { data } = await db
       .from("clients")
-      .select("name, portal_token, portal_enabled")
+      .select("id, name, portal_token, portal_enabled")
       .not("portal_token", "is", null);
     for (const row of data ?? []) {
-      const r = row as { name?: string; portal_token?: string; portal_enabled?: boolean };
-      if (!r.name || !r.portal_token || r.portal_enabled === false) continue;
+      const r = row as { id?: string; name?: string; portal_token?: string; portal_enabled?: boolean };
+      if (!r.id || !r.name || !r.portal_token || r.portal_enabled === false) continue;
       const k = keyOf(r.name);
-      if (!out.has(k)) out.set(k, r.portal_token);
+      if (!out.has(k)) out.set(k, r.id);
     }
   } catch {
     // Reported by its absence — the column simply shows a dash.

@@ -12,10 +12,17 @@ import { viewsByClient, type ClientView, type ViewLink, type ViewRow } from "./s
  * matches them in saved-views-match.ts.
  */
 
-async function loadViews(): Promise<ViewRow[]> {
-  const { data, error } = await getCorofySupabase().from("saved_lists").select("id, name, filters, cached_count").limit(5000);
-  if (error) throw new Error(`Database saved views: ${error.message}`);
-  return ((data ?? []) as Array<{ id: string; name: string | null; filters: Record<string, unknown> | null; cached_count: number | null }>).map((v) => {
+export async function loadViews(): Promise<ViewRow[]> {
+  // Paged in id order: the server answers at most 1,000 rows a request (`.limit(5000)` silently meant 1,000, an
+  // arbitrary 1,000, and clients past them read "Saved view missing").
+  const data: Array<{ id: string; name: string | null; filters: Record<string, unknown> | null; cached_count: number | null }> = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error } = await getCorofySupabase().from("saved_lists").select("id, name, filters, cached_count").order("id").range(from, from + 999);
+    if (error) throw new Error(`Database saved views: ${error.message}`);
+    data.push(...((page ?? []) as typeof data));
+    if ((page ?? []).length < 1000) break;
+  }
+  return data.map((v) => {
     const f = v.filters ?? {};
     const ids = [f.orchClientId, ...(Array.isArray(f.orchClientIds) ? f.orchClientIds : [])].filter((x): x is string => typeof x === "string" && !!x);
     return { id: String(v.id), name: v.name ?? "(untitled)", agents: typeof v.cached_count === "number" ? v.cached_count : null, orchClientIds: ids };

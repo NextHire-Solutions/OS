@@ -50,9 +50,20 @@ test("a label is passed as ?label=", async () => {
   assert.equal(calls[0].url.searchParams.get("label"), "Hired");
 });
 
-test("a missing intros array is an empty list, not a crash", async () => {
-  stub(() => ({ body: { ok: true } }));
+test("an empty list is an empty list", async () => {
+  stub(() => ({ body: { ok: true, intros: [] } }));
   assert.deepEqual(await listCorofyIntros("Interested"), []);
+});
+
+// The sync writes zeros for every client × week from this list, so an answer with no list must never read as [].
+test("a missing intros array is an error, not an empty list", async () => {
+  stub(() => ({ body: { ok: true } }));
+  await assert.rejects(listCorofyIntros("Interested"), /did not return a list of introductions/);
+});
+
+test("ok: false is an error, even with a 200", async () => {
+  stub(() => ({ body: { ok: false, error: "label lookup failed", intros: [] } }));
+  await assert.rejects(listCorofyIntros(), /did not return a list of introductions \(ok: false\)/);
 });
 
 test("a 404 names the label so runCorofy can recognise a missing Hired label", async () => {

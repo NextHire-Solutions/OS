@@ -125,7 +125,8 @@ if (canMock) {
       ...realMarket,
       agentsByIds: async (ids: readonly string[]) => {
         if (++lookups > lookupsBeforeFailing) throw new Error("agents: the agent database did not answer");
-        return agentDb.filter((a) => ids.includes(a.id));
+        const want = new Set(ids);
+        return agentDb.filter((a) => want.has(a.id));
       },
     },
   });
@@ -340,6 +341,20 @@ test("Delete: one or several, this portal's only", { skip }, async () => {
   okResult(await run({ type: "entry.delete", ids: [s.intro.id, s.theirsEntry.id] }));
   assert.equal(rowOf("client_pipeline_entries", s.intro.id), undefined);
   assert.ok(rowOf("client_pipeline_entries", s.theirsEntry.id));
+});
+
+test("Select all, then Remove, on a My Agents or DNC List past 5,000 rows: every one taken off, this portal's only (24 Nov: no limit)", { skip }, async () => {
+  seed();
+  const mine = fake.seed("client_agents", [
+    ...Array.from({ length: 6000 }, (_, i) => ({ client_id: PORTAL, name: `Listed ${i}`, email: null })),
+    { client_id: OTHER, name: "Their Agent", email: "their.agent@x.test" },
+  ]);
+  okResult(await run({ type: "agent.delete", ids: mine.filter((r) => r.client_id === PORTAL).map((r) => r.id), bulk: true }));
+  assert.equal(fake.rows("client_agents").filter((r) => r.client_id === PORTAL).length, 0, "all 6,000 off My Agents");
+  assert.equal(fake.rows("client_agents").filter((r) => r.client_id === OTHER).length, 1, "another portal's untouched");
+  const dnc = fake.seed("client_dnc_entries", Array.from({ length: 5200 }, (_, i) => ({ client_id: PORTAL, kind: "agent", name: `Dnc ${i}`, email: null, domain: null, dedup_key: `null:${i}` })));
+  okResult(await run({ type: "dnc.delete", ids: dnc.map((r) => r.id), bulk: true }));
+  assert.equal(fake.rows("client_dnc_entries").filter((r) => r.client_id === PORTAL).length, 0, "all 5,200 off the DNC List");
 });
 
 test("Notes: on this portal's agents only, posted to Slack as the current portal does", { skip }, async () => {
@@ -588,6 +603,23 @@ test("Market: no limit onto any list (24 Nov, Sankalp) — every agent that matc
   fake.seed("client_dnc_entries", []);
   okResult(await run({ type: "market.moveAll", list: "market", query: "", to: "Prospects" }));
   assert.equal(fake.rows("os_demo_prospects").filter((x) => x.portal_id === PORTAL).length, 2345, "all 2,345 onto Prospects, in parts");
+});
+
+test("Market: a Select all of tens of thousands onto the DNC List answers in seconds — never a scan of the list per agent (the server's one thread held for minutes)", { skip }, async () => {
+  seed();
+  const N = 50_000;
+  agentDb = Array.from({ length: N }, (_, i) => agent(`big${i}`, `Big Agent ${i}`, [`big${i}@x.test`, null]));
+  matching = { ids: agentDb.map((a) => a.id), total: N };
+  // CPU time of this process, not wall time: other test files and other work on the machine must not fail this.
+  const t0 = process.cpuUsage();
+  okResult(await run({ type: "market.moveAll", list: "market", query: "", to: "DNC List" }));
+  const used = process.cpuUsage(t0);
+  const ms = (used.user + used.system) / 1000;
+  assert.equal(fake.rows("client_dnc_entries").filter((x) => x.client_id === PORTAL && /^Big Agent /.test(String(x.name))).length, N, "every one on the list");
+  assert.equal(fake.rows("os_market_dnc_emails").filter((x) => x.client_id === PORTAL).length, N, "each address kept once, against its own new entry");
+  // Before (audit 30 Nov): ~45 s at this size in one line alone (each address against every added row), ~4 min at a
+  // 115,000-agent market — with every other request to the OS waiting.
+  assert.ok(ms < 20_000, `moved ${N.toLocaleString("en-US")} in ${Math.round(ms)} ms of CPU`);
 });
 
 test("Market: a part of the rows that doesn't save — those in are kept and blocked, the rest left where they were, and said", { skip }, async () => {

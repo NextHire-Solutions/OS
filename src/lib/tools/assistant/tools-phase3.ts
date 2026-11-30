@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
+import { analyticsTeamId, getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
 import { getCorofySupabase as getAgentSearchSupabase } from "@/lib/tools/corofy/supabase";
 
 import { readOnly } from "./read-only.ts";
@@ -52,16 +52,22 @@ async function countWhere(
  */
 export async function infrastructureHealthTool() {
   const an = db.analytics();
+  /*
+   * Every sender_emails read below is of our team's inboxes that EmailBison still has, as the Inboxes page reads them
+   * (30 Nov audit): one deleted in EmailBison stays with archived_at set, kept for the sends it made. Counting those
+   * put ~480 deleted inboxes in the total and in "Not connected", and their last daily limit in the capacity.
+   */
+  const team = analyticsTeamId();
 
   const statuses = ["Connected", "Not connected", "Failed"];
   const emailBison: Record<string, number | null> = {};
   for (const status of statuses) {
     emailBison[status] = await countWhere(() =>
-      an.from("sender_emails").select("id", { count: "exact", head: true }).eq("status", status),
+      an.from("sender_emails").select("id", { count: "exact", head: true }).eq("team_id", team).is("archived_at", null).eq("status", status),
     );
   }
   const ebTotal = await countWhere(() =>
-    an.from("sender_emails").select("id", { count: "exact", head: true }),
+    an.from("sender_emails").select("id", { count: "exact", head: true }).eq("team_id", team).is("archived_at", null),
   );
 
   // Instantly switched off in Campaign Analytics (instantly-switch.ts): not read, not reported.
@@ -93,15 +99,19 @@ export async function infrastructureHealthTool() {
   let capacity = 0;
   let counted = 0;
   let truncated = false;
+  let unreadable: string | null = null;
   for (let page = 0; page < 12; page++) {
     const from = page * 1000;
     const { data, error } = await an
       .from("sender_emails")
       .select("daily_limit")
+      .eq("team_id", team)
+      .is("archived_at", null)
       .eq("status", "Connected")
       .order("id", { ascending: true })
       .range(from, from + 999);
-    if (error) break;
+    // A failed page leaves the sum unknown, never a smaller capacity passed off as the fleet's (30 Nov audit).
+    if (error) { unreadable = describeDbError(error); break; }
     const rows = (data ?? []) as Array<{ daily_limit: number | null }>;
     for (const r of rows) capacity += r.daily_limit ?? 0;
     counted += rows.length;
@@ -112,7 +122,9 @@ export async function infrastructureHealthTool() {
   return {
     emailBison: { total: ebTotal, byStatus: emailBison },
     ...(ANALYTICS_INSTANTLY_ON ? { instantly: { total: instantlyTotal, byStatusCode: instantlyByStatus } } : {}),
-    dailySendCapacity: { emails: capacity, fromConnectedInboxes: counted, ...(truncated ? { truncated: true } : {}) },
+    dailySendCapacity: unreadable
+      ? { emails: null, fromConnectedInboxes: null, error: `Campaign Analytics could not be read: ${unreadable}` }
+      : { emails: capacity, fromConnectedInboxes: counted, ...(truncated ? { truncated: true } : {}) },
     note:
       "Capacity is the sum of the daily limits on CONNECTED EmailBison inboxes — what the fleet could " +
       "send in a day, not what it did send. Disconnected and failed inboxes contribute nothing. " +

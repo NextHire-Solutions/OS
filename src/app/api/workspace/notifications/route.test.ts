@@ -80,10 +80,27 @@ test("Amy, however her address is cased", async () => {
 
 test("Amy's bell doesn't run the billing watch; an admin's does", async () => {
   seed();
+  process.env.RAILWAY_ENVIRONMENT = "production";
   await get(AMY);
   assert.equal(watchRuns, 0);
   await get(ADMIN);
+  delete process.env.RAILWAY_ENVIRONMENT;
   assert.equal(watchRuns, 1);
+});
+
+// The scheduler's own rules (audit J6): the bell must not run the watch where the scheduler wouldn't.
+test("an admin's bell runs no billing watch off Railway, with the watch switched off, or with background work off", async () => {
+  for (const env of [
+    {},
+    { RAILWAY_ENVIRONMENT: "production", OS_BILLING_WATCH_ENABLED: "0" },
+    { RAILWAY_ENVIRONMENT: "production", OS_BACKGROUND_DISABLED: "1" },
+  ] as Array<Record<string, string>>) {
+    seed();
+    Object.assign(process.env, env);
+    await get(ADMIN);
+    for (const k of Object.keys(env)) delete process.env[k];
+    assert.equal(watchRuns, 0, JSON.stringify(env));
+  }
 });
 
 test("Amy marking all read touches only what she can see, and only for her", async () => {

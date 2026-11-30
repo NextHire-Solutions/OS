@@ -110,7 +110,9 @@ export async function runReconcileCheck(
   const unreadable = [...(statuses?.unreadable ?? []), ...(coverage?.unreadable ?? [])].map(String);
 
   const input: ReconcileAlertInput = {
-    statusConflicts: statuses?.conflicts.length ?? 0,
+    // Only the differences to act on: an onboarding client a tool holds as active, or Master Inbox's lagging mirror
+    // alone, are "expected" (status-conflicts.ts) and never alerted on (alert.ts).
+    statusConflicts: statuses?.conflicts.filter((c) => c.severity === "act").length ?? 0,
     // `withGaps` is documented as the number to act on: absences with a reason
     // and absences a standing rule covers are counted separately and excluded.
     unexplainedOneSided: coverage?.withGaps ?? 0,
