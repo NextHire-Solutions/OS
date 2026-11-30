@@ -89,12 +89,40 @@ export async function chunkUpsert(
   }
 }
 
+/*
+ * Every row a filtered read matches, a page at a time, in a stable order.
+ *
+ * PostgREST stops an unpaged select at 1,000 rows WITHOUT saying so. The
+ * campaigns table holds over 1,200 rows (most of them deleted), so a single
+ * read silently left about 200 campaigns out of every per-campaign sweep —
+ * steps, day stats, series, replies and sends were never synced for them.
+ * A read that fails throws: an empty list would read as "no campaigns".
+ */
+async function allRows<T>(
+  table: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...(data ?? []));
+    if (!data || data.length < 1000) return out;
+  }
+}
+
+/** The team's campaigns EmailBison still has — all of them, paged. */
 async function scopedCampaigns(teamId: number) {
-  const { data } = await getSupabase()
-    .from("campaigns")
-    .select("id, name, eb_updated_at")
-    .eq("team_id", teamId);
-  return data ?? [];
+  const sb = getSupabase();
+  return allRows<{ id: number; name: string; eb_updated_at: string | null }>("campaigns", (from, to) =>
+    sb
+      .from("campaigns")
+      .select("id, name, eb_updated_at")
+      .eq("team_id", teamId)
+      .is("deleted_at", null)
+      .order("id")
+      .range(from, to),
+  );
 }
 
 // --- entities: campaigns, clients, and the campaign→client mapping ----------
@@ -1516,11 +1544,19 @@ export function makeCampaignLeadsJob(windowDays: number | null, pageBudget: numb
     const sb = getSupabase();
 
     const campaigns = await scopedCampaigns(teamId);
-    const { data: cursors } = await sb
-      .from("campaign_send_sync")
-      .select("campaign_id, backfill_cursor, backfilled_at")
-      .eq("team_id", teamId);
-    const stateBy = new Map((cursors ?? []).map((c) => [c.campaign_id, c]));
+    // Paged and checked: a cursor row left out reads as "never backfilled", and
+    // that campaign's whole history (1,239 pages for one) is walked again.
+    const cursors = await allRows<{ campaign_id: number; backfill_cursor: string | null; backfilled_at: string | null }>(
+      "campaign_send_sync",
+      (from, to) =>
+        sb
+          .from("campaign_send_sync")
+          .select("campaign_id, backfill_cursor, backfilled_at")
+          .eq("team_id", teamId)
+          .order("campaign_id")
+          .range(from, to),
+    );
+    const stateBy = new Map(cursors.map((c) => [c.campaign_id, c]));
 
     const since = windowDays == null ? null : isoDaysAgo(windowDays);
 
@@ -1572,13 +1608,21 @@ export function makeCampaignLeadsJob(windowDays: number | null, pageBudget: numb
       const dayStatsFresh = Date.now() - lastSuccess < 12 * 3600_000;
 
       if (dayStatsFresh) {
-        const { data: active } = await sb
-          .from("campaign_day_stats")
-          .select("campaign_id")
-          .eq("team_id", teamId)
-          .gte("stat_date", since)
-          .gt("emails_sent", 0);
-        recentlyActive = new Set((active ?? []).map((r) => r.campaign_id));
+        // One row per campaign per day: the 7-day window passes 1,000 rows at
+        // ~143 sending campaigns, and a campaign left out here is skipped as
+        // "quiet". Paged, and a failed read throws rather than skip them all.
+        const active = await allRows<{ campaign_id: number }>("campaign_day_stats", (from, to) =>
+          sb
+            .from("campaign_day_stats")
+            .select("campaign_id")
+            .eq("team_id", teamId)
+            .gte("stat_date", since)
+            .gt("emails_sent", 0)
+            .order("campaign_id")
+            .order("stat_date")
+            .range(from, to),
+        );
+        recentlyActive = new Set(active.map((r) => r.campaign_id));
 
         /*
          * A SECOND, INDEPENDENT REASON TO INCLUDE A CAMPAIGN (090).
