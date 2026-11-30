@@ -530,4 +530,9 @@ async function load(): Promise<MasterClientList> {
  * spans six databases, and the numbers it shows move on a sync cadence, not by
  * the second. Edits invalidate it (see the clients edit route).
  */
-export const getMasterClientList = ttlCache(load, { ttlMs: 60_000, staleMs: 300_000, key: () => "master-client-list", shared: "master-client-list" });
+export const getMasterClientList = ttlCache(load, {
+  ttlMs: 60_000, staleMs: 300_000, key: () => "master-client-list", shared: "master-client-list",
+  // A cold load is ~15 s (instrumentation.ts). Under the 12 s default the watchdog dropped every slow load's answer —
+  // and the stale copy with it — so Clients, Commissions and the assistant waited for a full reload each time.
+  inflightTimeoutMs: 60_000,
+});
