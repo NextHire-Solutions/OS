@@ -126,6 +126,16 @@ test("billing calendar: each live subscription's next charges in the window, cyc
   assert.ok(!cal.some((c) => c.subscription === "sub_paused"), "paused collection is not upcoming");
 });
 
+test("billing calendar: a monthly charge on the 31st comes next on the month's last day, as Stripe charges it", () => {
+  const monthly = sub("sub_m", "cus_m", 900, "2026-10-31", { periodEnd: T("2027-01-31"), items: [{ amount: 900, interval: "month", intervalCount: 1, quantity: 1 }] });
+  const s: AccountSnapshot = { customers: [{ id: "cus_m", name: "Monthly Co", email: null, created: T("2026-10-31") }], subscriptions: [monthly], charges: [], invoices: [] };
+  const cal = upcomingCharges(s, new Map(), 30, Date.parse("2027-01-30T15:00:00Z"));
+  // Jan 31 → Feb 28 (29 days later, inside the 30-day window) — not Mar 3, which JavaScript's month overflow made it.
+  assert.deepEqual(cal.map((c) => c.date), ["2027-01-31", "2027-02-28"]);
+  const long = upcomingCharges(s, new Map(), 125, Date.parse("2027-01-30T15:00:00Z"));
+  assert.deepEqual(long.map((c) => c.date), ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31"], "back to the 31st after a short month");
+});
+
 /* ------------------------------------------------ the Performance page (13 Oct) --- */
 
 test("the subscriptions list has exactly the rows the Active and Paused tiles count", () => {
