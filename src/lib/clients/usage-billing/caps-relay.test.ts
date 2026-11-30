@@ -187,7 +187,8 @@ test("the switch off: exactly as today. All three go, and nothing about caps is 
   db.calls.length = 0;
   const r = await relay.sweepBrokerageRelay(NOW, deps(CAPS_OFF));
   assert.deepEqual(r.outcomes, { sent: 3 });
-  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || c.table === "os_usage_billing_settings"), false);
+  // The pay-per-lead list is read (30 Nov: who the hand-off can go live for) — nothing about caps is.
+  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || (c.table === "os_usage_billing_settings" && c.query.get("select") !== "os_client_id")), false);
 });
 
 test("pause and resume only: past the cap, a reply goes to the client and is billed. Nothing about caps is read, labelled or held", async () => {
@@ -197,7 +198,8 @@ test("pause and resume only: past the cap, a reply goes to the client and is bil
   const r = await relay.sweepBrokerageRelay(NOW, deps(PAUSE_ONLY));
   assert.deepEqual(r.outcomes, { sent: 3 });
   assert.equal(toClient().length, 3);
-  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || c.table === "os_usage_billing_settings"), false);
+  // The pay-per-lead list is read (30 Nov: who the hand-off can go live for) — nothing about caps is.
+  assert.equal(db.calls.some((c) => c.table.startsWith("os_cap") || (c.table === "os_usage_billing_settings" && c.query.get("select") !== "os_client_id")), false);
   assert.deepEqual(labelsOf(cy), ["lab-Interested"]);
   assert.deepEqual(db.rows("os_cap_held_leads"), []);
   assert.equal((await billed(INVOICE_DAY, "2026-10-28")).amountCents, 75_000, "billed, past the cap, as it is today");
@@ -232,7 +234,8 @@ test("the switch on, another client with no pay per lead: never held, however ma
   seed();
   for (const n of ["Una", "Vic", "Wes"]) agent(n, 10, { portal: OTHER_PORTAL, campaign: OTHER_CAMPAIGN });
   const r = await relay.sweepBrokerageRelay(NOW, deps(CAPS_ON));
-  assert.deepEqual(r.outcomes, { sent: 3 });
+  // Since 30 Nov a client not on pay per lead never gets a live hand-off (its introductions go from Nicole): practised.
+  assert.deepEqual(r.outcomes, { practice: 3 });
   assert.deepEqual(db.rows("os_cap_held_leads"), []);
 });
 
