@@ -74,6 +74,9 @@ export interface AgentEntry {
 // once even when several components ask. The portal layout intentionally
 // only loads counts; per-page reads happen in the page itself.
 
+/** Entries whose notes are read in one request: 200 uuids keep the URL far under undici's 16 KB cap (chunked-in.ts). */
+const NOTE_IDS_PER_READ = 200;
+
 export const loadPipelineEntries = cache(
   async (clientId: string): Promise<PipelineEntry[]> => {
     const admin = createAdminSupabase();
@@ -81,28 +84,50 @@ export const loadPipelineEntries = cache(
     // from external_intros via the FK + the lead's custom_fields (so we
     // can derive location/company/website when the snapshot columns are
     // empty). PostgREST flattens these joined rows into nested objects.
-    const { data, error } = await admin
-      .from("client_pipeline_entries")
-      .select(
-        "id, stage, custom_stage_key, needs_replacement, lead_name, lead_email, lead_phone, current_brokerage, agent_profile_url, introduced_at, thread_id, assigned_team_member_id, fub_event_id, fub_pushed_at, fub_last_error, source, custom_fields_overrides, assigned_team_member:assigned_team_member_id (id, name), external_intros:external_intro_id (lead_detail, campaign_name), leads:lead_id (custom_fields, company)",
-      )
-      .eq("client_id", clientId)
-      .order("introduced_at", { ascending: false })
-      .range(0, 9_999);
-    if (error || !data) return [];
+    // Every entry, in pages: Supabase answers at most 1,000 rows a request whatever `.range()` asks for (audit 23 Nov,
+    // portal M3), so `.range(0, 9_999)` silently cut a pipeline at 1,000. `id` breaks introduced_at ties, so no page
+    // skips or repeats a row.
+    let data: unknown[];
+    try {
+      data = await fetchAllRows<unknown>(({ from, to }) =>
+        admin
+          .from("client_pipeline_entries")
+          .select(
+            "id, stage, custom_stage_key, needs_replacement, lead_name, lead_email, lead_phone, current_brokerage, agent_profile_url, introduced_at, thread_id, assigned_team_member_id, fub_event_id, fub_pushed_at, fub_last_error, source, custom_fields_overrides, assigned_team_member:assigned_team_member_id (id, name), external_intros:external_intro_id (lead_detail, campaign_name), leads:lead_id (custom_fields, company)",
+          )
+          .eq("client_id", clientId)
+          .order("introduced_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+    } catch (err) {
+      console.error("[loadPipelineEntries] failed", err);
+      return [];
+    }
 
-    // Second hop: fetch all timestamped notes for the visible entries in
-    // one batched query.
+    // Second hop: every timestamped note for these entries — NOTE_IDS_PER_READ entries a read (one `.in()` of
+    // ~400+ ids passes undici's 16 KB URL cap and comes back EMPTY with no error, so every note vanished on a large
+    // pipeline: audit 23 Nov, portal M3), each read paged past the 1,000-row cap. An entry's notes all fall in one
+    // read, so each keeps its newest-first order.
     const entryIds = (data as Array<{ id: string }>).map((r) => r.id);
     const notesByEntry = new Map<string, PipelineNote[]>();
-    if (entryIds.length > 0) {
-      const { data: noteRows } = await admin
-        .from("client_pipeline_notes")
-        .select("id, entry_id, body, created_at, updated_at")
-        .in("entry_id", entryIds)
-        .order("created_at", { ascending: false })
-        .range(0, 9_999);
-      for (const n of (noteRows ?? []) as Array<PipelineNote & { entry_id: string }>) {
+    for (let i = 0; i < entryIds.length; i += NOTE_IDS_PER_READ) {
+      const part = entryIds.slice(i, i + NOTE_IDS_PER_READ);
+      let noteRows: Array<PipelineNote & { entry_id: string }> = [];
+      try {
+        noteRows = await fetchAllRows<PipelineNote & { entry_id: string }>(({ from, to }) =>
+          admin
+            .from("client_pipeline_notes")
+            .select("id, entry_id, body, created_at, updated_at")
+            .in("entry_id", part)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(from, to),
+        );
+      } catch (err) {
+        console.error("[loadPipelineEntries] notes failed", err);
+      }
+      for (const n of noteRows) {
         const arr = notesByEntry.get(n.entry_id) ?? [];
         arr.push({ id: n.id, body: n.body, created_at: n.created_at, updated_at: n.updated_at });
         notesByEntry.set(n.entry_id, arr);
@@ -254,6 +279,9 @@ export const loadDncEntries = cache(
           )
           .eq("client_id", clientId)
           .order("created_at", { ascending: false })
+          // A Market move or CSV import inserts hundreds of rows with ONE created_at: without a unique tie-break,
+          // offset pages can repeat some rows and skip others.
+          .order("id", { ascending: true })
           .range(from, to),
       );
     } catch (err) {
@@ -275,6 +303,7 @@ export const loadAgentEntries = cache(
           )
           .eq("client_id", clientId)
           .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
           .range(from, to),
       );
     } catch (err) {
@@ -296,6 +325,7 @@ export const loadTeamMembers = cache(
           )
           .eq("client_id", clientId)
           .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
           .range(from, to),
       );
     } catch (err) {
