@@ -109,3 +109,9 @@ test("territories (0029): lists of places, capped, for people 1-3 and 4+", () =>
   assert.deepEqual(validateEdit({ moreContacts: [{ name: "Stewart", role: "Management Team", email: null, territories: ["Columbia"] }] }), []);
   assert.ok(validateEdit({ moreContacts: [{ name: "S", role: "R", email: null, territories: [5 as unknown as string] }] }).some((e) => /Contact 4's territories/.test(e)));
 });
+
+test("status is refused: its one editor is the status route, which carries it to every tool (audit 23 Nov, L2)", () => {
+  // Written through the edit route, a status changed os_clients alone: no date stamp, no campaign pause, no billing.
+  assert.match(validateEdit({ status: "churned" })[0] ?? "", /Status control/);
+  assert.equal(validateEdit({ status: "nonsense" as never }).length, 1);
+});

@@ -257,8 +257,14 @@ export function validateEdit(edit: ClientEdit): string[] {
     errors.push(`Name is ${edit.name.length} characters; Master Inbox allows 80.`);
   }
   if (edit.aliases && edit.aliases.length > 20) errors.push("At most 20 aliases.");
-  if (edit.status !== undefined && !CLIENT_STATUSES.includes(edit.status)) {
-    errors.push(`Status must be one of ${CLIENT_STATUSES.join(", ")}.`);
+  // One editor per field: status changes only through the status route (/api/workspace/clients/status), which
+  // stamps the date and pauses or resumes campaigns, billing and the portal. Written here it changed os_clients alone.
+  if (edit.status !== undefined) {
+    errors.push(
+      CLIENT_STATUSES.includes(edit.status)
+        ? "Status is changed with the record's Status control, which carries it to every tool; it can't be edited here."
+        : `Status must be one of ${CLIENT_STATUSES.join(", ")}.`,
+    );
   }
   if (edit.plan !== undefined && !PLANS.includes(edit.plan)) {
     errors.push(`Plan must be one of ${PLANS.join(", ")}.`);
