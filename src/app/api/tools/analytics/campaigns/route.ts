@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAnalyticsSupabase as getSupabase, analyticsTeamId } from "@/lib/tools/analytics/supabase";
 import { loadSendingCapacity } from "@/lib/tools/analytics/sending-capacity-load";
-import { ANALYTICS_INSTANTLY_ON, instantlyRead } from "@/lib/tools/analytics/instantly-switch";
+import { ANALYTICS_INSTANTLY_ON } from "@/lib/tools/analytics/instantly-switch";
 
 /*
  * The campaign list, served from the Supabase cache — never from EmailBison.
@@ -118,51 +118,24 @@ export async function GET(request: NextRequest) {
      * cannot between them reach every row is one that hides work.
      */
     /*
-     * Both mapping tables, because the list now spans both platforms and the
-     * ids do not collide (bigint vs uuid) once cast to text. Reading only the
-     * EmailBison table would silently drop every Instantly campaign from a
-     * client filter while appearing to consider them.
+     * IN THE DATABASE, on the view's own columns (082: campaigns_unified
+     * carries client_id and excluded from BOTH mapping tables, excluded
+     * COALESCEd to false). This read both mapping tables whole and built an id
+     * list — unpaged, so with 1,218 EmailBison rows only 1,000 came back: a
+     * client's campaigns past the cap were missing from its filter, and
+     * "Unassigned" listed campaigns that have a client (their mapping fell
+     * outside the 1,000), so Select all → Pause or Assign acted on them.
+     * The three choices still partition every row exactly as before.
      */
-    const [ebMaps, instMaps] = await Promise.all([
-      sb.from("campaign_clients").select("campaign_id, client_id, excluded"),
-      instantlyRead(() => sb.from("instantly_campaign_clients").select("campaign_id, client_id, excluded")),
-    ]);
-    const rowsOf = [...(ebMaps.data ?? []), ...(instMaps.data ?? [])].map((m) => ({
-      campaign_id: String((m as { campaign_id: unknown }).campaign_id),
-      client_id: (m as { client_id: string | null }).client_id,
-      excluded: Boolean((m as { excluded: boolean }).excluded),
-    }));
-
     if (clientId === "unassigned") {
-      /*
-       * "No client AND not excluded" — so the complement must remove BOTH the
-       * assigned and the excluded, not just the assigned. Removing only the
-       * assigned left the excluded campaigns in, making "Unassigned" and
-       * "Excluded" return the same rows and the three options stop partitioning
-       * the workspace.
-       *
-       * Ids are QUOTED because they are text now and a uuid contains hyphens,
-       * which PostgREST would otherwise read as part of its list syntax.
-       */
-      const spokenFor = rowsOf
-        .filter((m) => m.excluded || m.client_id !== null)
-        .map((m) => `"${m.campaign_id}"`);
-      if (spokenFor.length) query = query.not("id", "in", `(${spokenFor.join(",")})`);
+      query = query.is("client_id", null).eq("excluded", false);
+    } else if (clientId === "excluded") {
+      query = query.eq("excluded", true);
+    } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId)) {
+      query = query.eq("client_id", clientId).eq("excluded", false);
     } else {
-      const wanted = rowsOf
-        .filter((m) =>
-          clientId === "excluded"
-            ? m.excluded
-            : m.client_id === clientId && !m.excluded,
-        )
-        .map((m) => m.campaign_id);
-      /*
-       * An empty match must return nothing, not everything. `.in("id", [])` is
-       * the one case PostgREST turns into a no-op, so it is spelled out — the
-       * same "no restriction vs no rows" trap that let the campaign filter leak
-       * an entire platform into the analytics totals.
-       */
-      query = wanted.length ? query.in("id", wanted) : query.eq("id", "__none__");
+      // Not a client id at all: nothing, never everything.
+      query = query.eq("id", "__none__");
     }
   }
 
