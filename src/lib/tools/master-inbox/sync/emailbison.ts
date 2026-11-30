@@ -669,7 +669,6 @@ export async function handleEmailBisonEvent(envelope: EmailBisonWebhookEnvelope)
       ? { id: payload.sender_email.id, email: payload.sender_email.email }
       : null;
   const senderEmailName = payload.sender_email?.name ?? null;
-  const senderEmailAddr = payload.sender_email?.email ?? null;
   const eventBlockWorkspaceId = eventBlock?.workspace_id;
   void (async () => {
     // The conversation the reply belongs to — this one, or the one the email it answers was sent from (29 Oct).
@@ -726,7 +725,9 @@ export async function handleEmailBisonEvent(envelope: EmailBisonWebhookEnvelope)
        * thread. It never throws — every failure is an outcome, not an error.
        */
     try {
-      const outcome = await runReplyAgentForThread(ctx.workspaceId, home);
+      // The sender mailbox's display name ("Your name (the sender): …" in the drafting prompt) — the one thing the
+      // thread row does not hold, so it is handed in, as the standalone Master Inbox does (audit, 30 Nov).
+      const outcome = await runReplyAgentForThread(ctx.workspaceId, home, { ourName: senderEmailName });
       console.log(`[agents] thread ${home}: ${outcome.status}${"mode" in outcome && outcome.mode ? ` / ${outcome.mode}` : ""}`);
     } catch (err) {
       console.error("[agents] draft generation pass failed", err);
