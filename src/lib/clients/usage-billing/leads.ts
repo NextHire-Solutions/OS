@@ -84,14 +84,17 @@ export async function portalsOf(osClientId: string): Promise<string[]> {
   if (error) throw new Error(`os_clients: ${error.message}`);
   const clients = ((rows ?? []) as Row[]).map((c) => ({ id: s(c.id), name: s(c.name), aliases: Array.isArray(c.aliases) ? (c.aliases as string[]) : [], miClientId: s(c.mi_client_id) || null }));
   if (!clients.some((c) => c.id === osClientId)) return [];
-  const { data: routes, error: rErr } = await osTable("os_campaign_portals").select("platform, campaign_id, os_client_id, mi_client_id");
-  if (rErr) throw new Error(`os_campaign_portals: ${rErr.message}`);
+  // Every page, in a unique order: one answer stops at 1,000 rows, and a route cut off can hand a portal to the wrong client.
+  const routes = await allPages(
+    (from, to) => osTable("os_campaign_portals").select("platform, campaign_id, os_client_id, mi_client_id").order("platform", { ascending: true }).order("campaign_id", { ascending: true }).range(from, to),
+    "os_campaign_portals",
+  );
   const mi = getMasterInboxSupabase();
   const portals = await allPages((from, to) => mi.from("clients").select("id, name, slug, aliases").order("id", { ascending: true }).range(from, to), "clients");
   const world: World = {
     portals: portals.map((p) => ({ id: s(p.id), name: s(p.name), slug: s(p.slug) || null, aliases: Array.isArray(p.aliases) ? (p.aliases as string[]) : [] })),
     clients,
-    campaignPortals: ((routes ?? []) as Row[]).map((r) => ({ platform: s(r.platform), campaignId: s(r.campaign_id), osClientId: s(r.os_client_id), miClientId: s(r.mi_client_id) })),
+    campaignPortals: routes.map((r) => ({ platform: s(r.platform), campaignId: s(r.campaign_id), osClientId: s(r.os_client_id), miClientId: s(r.mi_client_id) })),
     teamCampaigns: [],
   };
   return portalsOfClient(osClientId, world).filter((p) => osClientForPortal(p, world) === osClientId);

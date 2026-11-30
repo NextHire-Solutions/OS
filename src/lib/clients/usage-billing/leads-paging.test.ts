@@ -4,6 +4,7 @@
  *
  *   - a lead a person corrected to a 'no' label is never billed, however many labels every workspace has between them
  *     (the labels read was one unpaged request: a 'no' label past the first page read as no correction);
+ *   - a campaign route past the first page still decides whose portal is whose (os_campaign_portals was unpaged).
  */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
@@ -15,10 +16,12 @@ const db = new FakePostgrest();
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => db.fetch(input as never, init as never)) as typeof fetch;
 for (const m of ["log", "warn", "error", "info"] as const) mock.method(console, m, () => {});
 
-const { interestedLeads } = await import("./leads.ts");
+const { interestedLeads, portalsOf } = await import("./leads.ts");
 
 const ACME = "20000000-0000-4000-8000-000000000001";
+const OTHER = "20000000-0000-4000-8000-000000000002";
 const BOSTON = "10000000-0000-4000-8000-000000000001";
+const SHARED = "10000000-0000-4000-8000-000000000002";
 const WEEK = { start: "2026-10-05", end: "2026-10-12" };
 
 function seed() {
@@ -67,4 +70,24 @@ test("control: with no page limit the corrected lead is left out too", async () 
   seed();
   const leads = await interestedLeads(ACME, WEEK.start, WEEK.end);
   assert.deepEqual(leads.map((l) => l.key), ["real@x.test"]);
+});
+
+test("a campaign route past the first page still decides whose portal it is", async () => {
+  seed();
+  // SHARED has no linked client; Acme reaches it only through a campaign route, the third route of three.
+  db.seed("os_clients", [
+    { id: ACME, name: "Acme Realty", aliases: [], status: "active", mi_client_id: BOSTON },
+    { id: OTHER, name: "Other Co", aliases: [], status: "active", mi_client_id: null },
+  ]);
+  db.seed("clients", [
+    { id: BOSTON, name: "Acme Boston", slug: "acme-boston", aliases: [] },
+    { id: SHARED, name: "Shared Desk", slug: "shared-desk", aliases: [] },
+  ]);
+  // A thousand routes of Other Co's first (as PostgREST's 1,000-row answer would hold), then Acme's to the shared desk.
+  db.seed("os_campaign_portals", [
+    ...Array.from({ length: 1000 }, (_, i) => ({ platform: "bison", campaign_id: String(i).padStart(4, "0"), os_client_id: OTHER, mi_client_id: BOSTON })),
+    { platform: "bison", campaign_id: "9999", os_client_id: ACME, mi_client_id: SHARED },
+  ]);
+  db.pageLimit = 1000;
+  assert.deepEqual((await portalsOf(ACME)).sort(), [BOSTON, SHARED].sort());
 });
