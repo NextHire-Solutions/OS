@@ -17,25 +17,41 @@ export async function unsnoozeThread(threadId: string): Promise<SnoozeResult> {
   const thread = await threadOf(threadId);
   if (!thread) return { ok: false, status: 404, error: "Thread not found" };
   const admin = getMasterInboxSupabase();
-  await admin.from("reminders").update({ status: "dismissed" }).eq("thread_id", threadId).eq("status", "pending");
-  await admin.from("threads").update({ status: "open" }).eq("id", threadId);
+  const { error: rErr } = await admin.from("reminders").update({ status: "dismissed" }).eq("thread_id", threadId).eq("status", "pending");
+  if (rErr) return { ok: false, status: 500, error: `The reminder could not be dismissed: ${rErr.message}` };
+  const { error: tErr } = await admin.from("threads").update({ status: "open" }).eq("id", threadId);
+  if (tErr) return { ok: false, status: 500, error: `The conversation could not be put back: ${tErr.message}` };
   return { ok: true, dismissed: true };
 }
 
+/*
+ * The new reminder is written FIRST (audit, 30 Nov): every write's error used to be ignored, so a failed reminder insert
+ * still moved the thread to "reminder" and answered ok — a conversation in no view, with nothing to ever bring it back
+ * (the connector then reported "snoozed until …"). Now nothing changes unless the reminder was written; only then are
+ * the earlier pending reminders dismissed and the thread snoozed, and a failure is reported.
+ */
 export async function snoozeThread(threadId: string, remindAt: string, note: string | null): Promise<SnoozeResult> {
   const thread = await threadOf(threadId);
   if (!thread) return { ok: false, status: 404, error: "Thread not found" };
   const admin = getMasterInboxSupabase();
+  const { data: made, error: insErr } = await admin
+    .from("reminders")
+    .insert({
+      workspace_id: thread.workspace_id,
+      thread_id: threadId,
+      user_id: null,
+      remind_at: remindAt,
+      note,
+      status: "pending",
+    })
+    .select("id")
+    .single();
+  const reminderId = (made as { id?: string } | null)?.id;
+  if (insErr || !reminderId) return { ok: false, status: 500, error: `The reminder could not be saved: ${insErr?.message ?? "no row"}` };
   // Cancel any prior pending reminder so the new one is the only active.
-  await admin.from("reminders").update({ status: "dismissed" }).eq("thread_id", threadId).eq("status", "pending");
-  await admin.from("reminders").insert({
-    workspace_id: thread.workspace_id,
-    thread_id: threadId,
-    user_id: null,
-    remind_at: remindAt,
-    note,
-    status: "pending",
-  });
-  await admin.from("threads").update({ status: "reminder" }).eq("id", threadId);
+  const { error: dErr } = await admin.from("reminders").update({ status: "dismissed" }).eq("thread_id", threadId).eq("status", "pending").neq("id", reminderId);
+  if (dErr) console.error("[snooze] an earlier reminder could not be dismissed", dErr.message);
+  const { error: tErr } = await admin.from("threads").update({ status: "reminder" }).eq("id", threadId);
+  if (tErr) return { ok: false, status: 500, error: `The conversation could not be snoozed: ${tErr.message}` };
   return { ok: true, remind_at: remindAt };
 }
