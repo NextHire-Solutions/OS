@@ -227,10 +227,17 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
     }
   }
 
-  const { data: clientDetail } = await sb
+  /*
+   * Both reads below are CHECKED. Read as "none" after an error, the client
+   * list unassigned every campaign until the next run (and the Prospects sync,
+   * seeing a client with no campaigns, could make it a new one), and the pin
+   * list rewrote every hand pin as an automatic match by name — permanently.
+   */
+  const { data: clientDetail, error: clientsError } = await sb
     .from("clients")
     .select("id, name, aliases, match_mode")
     .eq("team_id", teamId);
+  if (clientsError) throw new Error(`clients: ${clientsError.message}`);
 
   const matchable = (clientDetail ?? []).map((c) => ({
     id: c.id,
@@ -239,12 +246,17 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
     matchMode: c.match_mode as "contains" | "prefix" | "exact",
   }));
 
-  // Manual pins are never recomputed — a human decided those.
-  const { data: pinned } = await sb
-    .from("campaign_clients")
-    .select("campaign_id")
-    .eq("match_method", "manual");
-  const pinnedIds = new Set((pinned ?? []).map((p) => p.campaign_id));
+  // Manual pins are never recomputed — a human decided those. Paged: a pin
+  // past row 1,000 would be overwritten as if it were not there.
+  const pinned = await allRows<{ campaign_id: number }>("campaign_clients", (from, to) =>
+    sb
+      .from("campaign_clients")
+      .select("campaign_id")
+      .eq("match_method", "manual")
+      .order("campaign_id")
+      .range(from, to),
+  );
+  const pinnedIds = new Set(pinned.map((p) => p.campaign_id));
 
   const mappings = campaigns
     .filter((c) => !pinnedIds.has(c.id))
@@ -294,14 +306,35 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
    * flag would permanently hide a live campaign over a transient blip.
    */
   const liveIds = campaigns.map((c) => c.id);
+
+  /*
+   * THE GUARD (as the inbox sync's, reconcile.ts). The EmailBison walk returns
+   * what it got so far, with only a console warning, when a cursor stops
+   * advancing. A list far shorter than what we show is a cut-short walk, not
+   * a mass deletion: marking the rest deleted would drop them from the
+   * Campaigns list, actions, and the Prospects sync's campaign lookups.
+   */
+  const { count: shown, error: shownError } = await sb
+    .from("campaigns")
+    .select("id", { count: "exact", head: true })
+    .eq("team_id", teamId)
+    .is("deleted_at", null);
+  const suspicious = !!shownError || shown == null || !liveIds.length || liveIds.length < shown * 0.5;
+  if (suspicious) {
+    console.warn(
+      `[sync] entities: EmailBison listed ${liveIds.length} campaigns against ${shownError ? "an unreadable count" : shown} shown — nothing marked deleted`,
+    );
+  }
   const [gone, back] = await Promise.all([
-    sb
-      .from("campaigns")
-      .update({ deleted_at: new Date().toISOString() })
-      .eq("team_id", teamId)
-      .is("deleted_at", null)
-      .not("id", "in", `(${liveIds.join(",")})`)
-      .select("id"),
+    suspicious
+      ? Promise.resolve({ data: [] as Array<{ id: number }> })
+      : sb
+          .from("campaigns")
+          .update({ deleted_at: new Date().toISOString() })
+          .eq("team_id", teamId)
+          .is("deleted_at", null)
+          .not("id", "in", `(${liveIds.join(",")})`)
+          .select("id"),
     sb
       .from("campaigns")
       .update({ deleted_at: null })
@@ -322,6 +355,7 @@ export const syncEntities: JobFn = async ({ teamId }): Promise<JobResult> => {
       excluded: mappings.filter((m) => m.excluded).length,
       markedDeleted: gone.data?.length ?? 0,
       restored: back.data?.length ?? 0,
+      ...(suspicious ? { deleteSkipped: "listed under half of the campaigns shown" } : {}),
     },
   };
 };
