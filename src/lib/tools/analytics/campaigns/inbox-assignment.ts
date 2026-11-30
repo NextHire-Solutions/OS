@@ -354,9 +354,11 @@ export async function assignInboxesByTag(
      */
     let ids = inboxIds;
     if (action === "remove") {
+      let holds = 0;
       try {
         const attached = await eb.getCampaignSenderEmails(campaignId);
         const have = new Set(attached.map((s) => s.id));
+        holds = have.size;
         ids = inboxIds.filter((senderId) => have.has(senderId));
       } catch (caught) {
         result.ok = false;
@@ -382,6 +384,32 @@ export async function assignInboxesByTag(
       // already holds, so it is a success with nothing applied.
       if (!ids.length) {
         summary.results.push(result);
+        continue;
+      }
+      /*
+       * NEVER EMPTY (as the Inboxes page's removal, inbox-removal.ts). Removal
+       * only works on a draft or paused campaign, and EmailBison archives a
+       * paused campaign with no inboxes within minutes and later deletes it —
+       * exactly the setup drafts and the campaigns paused for billing or caps.
+       */
+      if (holds - ids.length < 1) {
+        result.ok = false;
+        result.error = `Not removed: this pool is every inbox the campaign has (${holds}), and a campaign with none is archived by EmailBison and later deleted. Add other inboxes first, then remove these.`;
+        summary.results.push(result);
+        auditRows.push({
+          team_id: teamId,
+          campaign_id: campaignId,
+          platform: "emailbison",
+          campaign_ref: String(campaignId),
+          campaign_name: name,
+          action: "remove-inboxes",
+          actor,
+          status: "error",
+          error: result.error,
+          before_state: { tag, inboxes: inboxIds.length, on_campaign: holds },
+          after_state: null,
+          batch_id: batchId,
+        });
         continue;
       }
     }

@@ -84,12 +84,26 @@ test("health that can't be checked: no EmailBison campaign is given anything, ea
 
 test("a remove is never checked and takes off what is asked", async () => {
   reset();
-  onCampaign.set(100, new Set([1, 2, 9]));
+  // 77 is another pool's inbox: the campaign keeps it.
+  onCampaign.set(100, new Set([1, 2, 9, 77]));
   let checked = false;
   await assignInboxesByTags([EB[0]], ["Nicole Pool"], "remove", "person@example.com", 7, async () => { checked = true; return healthSays([])([]); });
   assert.equal(checked, false);
   // Every tagged inbox the campaign holds comes off, the unhealthy and the unconnected (9) included.
   assert.deepEqual(removed, [{ campaign: 100, ids: [1, 2, 9] }]);
+});
+
+test("a remove that would leave a campaign with no inboxes is refused for that campaign (EmailBison archives an empty paused one)", async () => {
+  reset();
+  onCampaign.set(100, new Set([1, 2, 9])); // only this pool's inboxes: removing them empties it
+  onCampaign.set(200, new Set([1, 77])); // keeps 77
+  const s = await assignInboxesByTags(EB, ["Nicole Pool"], "remove", "person@example.com", 7, async () => healthSays([])([]));
+  assert.deepEqual(removed, [{ campaign: 200, ids: [1] }], "nothing taken off campaign 100");
+  const r100 = s.results.find((r) => r.campaignId === "100")!;
+  assert.equal(r100.ok, false);
+  assert.match(r100.error ?? "", /no inboxes|with none/);
+  assert.equal(s.results.find((r) => r.campaignId === "200")?.ok, true);
+  assert.ok(audit.some((r) => r.campaign_id === 100 && r.status === "error"), "the refusal is in Activity");
 });
 
 test("nothing can attach unchecked by calling one pool directly", async () => {
