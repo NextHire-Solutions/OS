@@ -394,10 +394,14 @@ export async function portalPipelineTool(query: string, stage?: string) {
   if (!ids.length) return { client: r.client.name, note: "This client has no portal." };
   const db = mi();
   const counts: Record<string, number> = {};
+  let unread: unknown = null;
   await Promise.all(STAGES.map(async (s) => {
-    const { count } = await db.from("client_pipeline_entries").select("id", { count: "exact", head: true }).in("client_id", ids).eq("stage", s);
+    const { count, error } = await db.from("client_pipeline_entries").select("id", { count: "exact", head: true }).in("client_id", ids).eq("stage", s);
+    if (error) unread = error;
     counts[s] = count ?? 0;
   }));
+  // Unreadable is said, never a pipeline of zeros (30 Nov audit).
+  if (unread) return { client: r.client.name, error: `Master Inbox could not be read: ${(unread as { message?: string }).message ?? String(unread)}` };
   let leads: unknown[] | undefined;
   // Exact stage first: "interview" must not match "interview_scheduled" (5 Oct).
   const want = stage
