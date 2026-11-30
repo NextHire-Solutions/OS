@@ -244,5 +244,18 @@ export async function loadDashboardClients(): Promise<{
   const datesUnsure = masters === null ? 'the OS client records could not be read'
     : stripeFacts === null ? 'Stripe could not be read'
     : undefined;
-  return { clients: dashboardClients, allInstantlyCampaigns, allBisonCampaigns, source: 'supabase', perLeadError, ...(datesUnsure ? { datesUnsure } : {}) };
+  /*
+   * A failed read of the weeks or the campaigns is not zero sends or no campaigns (audit M4): the rows above then
+   * hold whatever was read before the failure. Said in `error`, which the billing-cycle pause refuses to act on.
+   */
+  const partial = [
+    metricsRes.error && `weekly metrics: ${metricsRes.error.message}`,
+    campaignsRes.error && `Instantly campaigns: ${campaignsRes.error.message}`,
+    bisonRes.error && `EmailBison campaigns: ${bisonRes.error.message}`,
+  ].filter(Boolean).join('; ');
+  return {
+    clients: dashboardClients, allInstantlyCampaigns, allBisonCampaigns, source: 'supabase', perLeadError,
+    ...(datesUnsure ? { datesUnsure } : {}),
+    ...(partial ? { error: `Some of Client Health couldn't be read (${partial})` } : {}),
+  };
 }
