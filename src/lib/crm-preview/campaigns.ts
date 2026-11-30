@@ -573,7 +573,8 @@ async function portalCampaigns(portalId: string): Promise<Array<{ id: string; na
   if (error) throw new Error(`os_clients: ${error.message}`);
   const r = (rec ?? {}) as { name?: string | null; aliases?: string[] | null; an_client_id?: string | null };
   const [strict, setups, routes] = await Promise.all([
-    campaignsOfClient({ name: r.name ?? ctx.client.name, aliases: r.aliases ?? [] }, r.an_client_id ? [r.an_client_id] : []),
+    // Never a campaign of an Analytics row another client is linked to (a shared name or alias): the client edits these live.
+    campaignsOfClient({ name: r.name ?? ctx.client.name, aliases: r.aliases ?? [] }, r.an_client_id ? [r.an_client_id] : [], { osClientId }),
     osTable("os_setup_campaigns").select("campaign_id, campaign_name, status").eq("os_client_id", osClientId),
     osTable("os_campaign_portals").select("platform, campaign_id, mi_client_id").eq("os_client_id", osClientId),
   ]);

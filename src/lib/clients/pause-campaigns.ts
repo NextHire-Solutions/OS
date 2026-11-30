@@ -278,9 +278,15 @@ async function campaignsFor(clientIds: string[], { strict = false }: { strict?: 
  * any EmailBison mapping that was excluded or left ambiguous. Used by the My
  * Agents / DNC clean-up (campaign-lists/), which removes people from them.
  */
-export async function campaignsOfClient(client: { name: string; aliases?: string[] | null }, extraAnalyticsIds: readonly string[] = []): Promise<CampaignRow[]> {
+export async function campaignsOfClient(
+  client: { name: string; aliases?: string[] | null },
+  extraAnalyticsIds: readonly string[] = [],
+  opts: { osClientId?: string } = {},
+): Promise<CampaignRow[]> {
   // Name and aliases only (an OwnerClient also carries an `id`): these callers' reading is unchanged by the pause's rule.
-  const byName = await analyticsRowIdsFor({ name: client.name, aliases: client.aliases });
+  // `osClientId` given (the client portal's Campaigns page, which a CLIENT edits live): never a row another OS client is
+  // linked to, whatever its name — a shared name or alias must not put another client's campaigns on this client's page.
+  const byName = await analyticsRowIdsFor({ id: opts.osClientId, name: client.name, aliases: client.aliases });
   return campaignsFor([...new Set([...byName, ...extraAnalyticsIds])], { strict: true });
 }
 
