@@ -46,7 +46,7 @@
 .crx-htab{height:56px;display:flex;align-items:center;padding:0 14px;font-size:14px;color:#555a64;white-space:nowrap}
 .crx-htab.crx-on{color:#1f2124;font-weight:500;box-shadow:inset 0 -2px 0 #3e6bd1}
 .crx-hr{display:flex;align-items:center;gap:8px;padding:0 20px;margin-left:auto}
-.crx-content{flex:1;padding:18px 20px 28px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.crx-content{flex:1;padding:18px 20px 96px;display:flex;flex-direction:column;gap:14px;min-width:0}
 .crx-btn{height:34px;padding:0 12px;border-radius:7px;border:1px solid #e3e6eb;background:#fff;color:#1f2124;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:7px;cursor:pointer;white-space:nowrap;box-sizing:border-box}
 .crx-btn.crx-pri{background:#3e6bd1;border-color:#3e6bd1;color:#fff}
 .crx-btn.crx-sm{height:30px;padding:0 10px;font-size:12px}
@@ -292,7 +292,7 @@
 .crx-seg2 a{height:28px;padding:0 12px;border-radius:6px;font-size:13px;color:#555a64;display:inline-flex;align-items:center}
 .crx-seg2 a.crx-on{background:#fff;color:#1f2124;font-weight:500;box-shadow:0 0 0 1px #e3e6eb}
 .crx-lbu{font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:#6b7280}
-.crx-int{width:720px;margin:14px auto 0;display:flex;flex-direction:column;gap:18px}
+.crx-int{width:100%;max-width:720px;margin:14px auto 0;display:flex;flex-direction:column;gap:18px}
 .crx-int h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-0.01em}
 .crx-ilogo{width:40px;height:40px;border-radius:9px;background:#3e6bd1;color:#fff;font-size:16px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .crx-inw{position:relative}
