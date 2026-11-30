@@ -28,7 +28,6 @@ mock.module("./identity.ts", {
 });
 mock.module("./tools-phase7.ts", { namedExports: { matchMasterClient: async () => ({ match: null, candidates: [] }) } });
 mock.module("@/lib/clients/master-list", { namedExports: { getMasterClientList: async () => ({ clients: [] }) } });
-mock.module("@/lib/tools/client-health/per-lead", { namedExports: { leadSnapshot: () => null } });
 mock.module("@/lib/tools/client-health/per-lead-load", { namedExports: { perLeadByHealthId: async () => new Map() } });
 
 const { campaignsForClientTool } = await import("./tools-phase2.ts");

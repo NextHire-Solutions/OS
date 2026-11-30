@@ -3,6 +3,8 @@ import "server-only";
 import { getSupabase as getClientHealthSupabase } from "@/lib/tools/client-health/supabase";
 import { getCorofySupabase as getAgentSearchSupabase } from "@/lib/tools/corofy/supabase";
 
+import { weekKey } from "@/lib/tools/client-health/derive";
+
 import { findClient, resolveAll } from "./identity.ts";
 import { readOnly } from "./read-only.ts";
 
@@ -112,21 +114,23 @@ export async function sendingVolumeTool(options: { weeks?: number; client?: stri
   }
 
   const ordered = [...byWeek.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  const newest = ordered[0]?.[0];
+  // Only the RUNNING week is partial (30 Nov audit): on a Monday before the sync writes it, the newest row is last
+  // week, complete — and client_report took the week before as "the last full week".
+  const running = weekKey(new Date());
 
   return {
     client: clientName,
-    weeks: ordered.map(([week, b], i) => ({
+    weeks: ordered.map(([week, b]) => ({
       week,
       emails: b.emails,
       replies: b.replies,
       intros: b.intros,
       replyRate: b.emails > 0 ? Number((b.replies / b.emails).toFixed(4)) : null,
       clients: b.clients.size,
-      ...(i === 0 && week === newest ? { partial: true } : {}),
+      ...(week === running ? { partial: true } : {}),
     })),
     ...(truncated ? { truncated: true } : {}),
-    note: "The newest week is marked partial — it is still running, so it is not comparable with the weeks before it.",
+    note: "The running week, when present, is marked partial — it is not comparable with the weeks before it.",
   };
 }
 
