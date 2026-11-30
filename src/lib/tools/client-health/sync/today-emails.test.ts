@@ -69,13 +69,34 @@ afterEach(() => {
 const sb = () => createClient("http://supabase.test", "test-service-role", { auth: { persistSession: false } }) as unknown as SupabaseClient;
 const todayOf = (id: string) => db.rows("clients").find((c) => c.id === id)?.emails_today;
 
-test("EmailBison down: today's emails are left as they were, not written as Instantly alone", async () => {
+test("EmailBison down: a client with EmailBison campaigns keeps its figure; an Instantly-only one is written", async () => {
   bison = () => ({ status: 500, body: { error: "down" } });
   const r = await runSync({ db: sb() });
   assert.equal(r.instantly.ok, true);
   assert.equal(r.bison.ok, false);
-  assert.equal(todayOf("c-acme"), 40);
-  assert.equal(todayOf("c-beta"), 7);
+  assert.equal(todayOf("c-acme"), 40, "not written as Instantly alone");
+  assert.equal(todayOf("c-beta"), 5, "Beta has no EmailBison campaign: its figure is complete");
+});
+
+test("Instantly down: EmailBison-only clients are still written (a retired Instantly never freezes them)", async () => {
+  db.seed("clients", [
+    { id: "c-acme", name: "Acme Realty", campaign_aliases: [], instantly_campaign_ids: ["i1"], bison_campaign_ids: ["b1"], emails_today: 40, emails_today_date: TODAY },
+    { id: "c-gamma", name: "Gamma Group", campaign_aliases: [], instantly_campaign_ids: [], bison_campaign_ids: ["b2"], emails_today: 9, emails_today_date: TODAY },
+  ]);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.host === "api.instantly.ai") return json({ error: "down" }, 500);
+    return real(input, init);
+  }) as typeof fetch;
+  bison = (path) => path === "/api/campaigns"
+    ? { status: 200, body: { data: [{ id: 11, uuid: "b1", name: "Acme Realty - Boston", status: "active" }, { id: 12, uuid: "b2", name: "Gamma Group - Denver", status: "active" }], meta: { current_page: 1, last_page: 1 } } }
+    : { status: 200, body: { data: [{ label: "Sent", dates: [[TODAY, 3]] }, { label: "Replied", dates: [] }] } };
+  const r = await runSync({ db: sb() });
+  assert.equal(r.instantly.ok, false);
+  assert.equal(r.bison.ok, true);
+  assert.equal(todayOf("c-acme"), 40, "Acme has an Instantly campaign: kept");
+  assert.equal(todayOf("c-gamma"), 3, "Gamma is EmailBison only: written");
 });
 
 test("one EmailBison campaign unreadable: only its client is left alone", async () => {

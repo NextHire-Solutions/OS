@@ -147,20 +147,21 @@ export async function runSync(opts: RunSyncOptions = {}): Promise<SyncResult> {
   result.bison = await runBison(ctx);
   result.corofy = await runCorofy(ctx);
   /*
-   * Today's emails are the two sources' sum, so a source that failed would write the other one alone (Instantly-only
-   * is 0 today) over every client's figure. Kept as last written instead; the next good run writes it.
+   * Today's emails are the two sources' sum, so a source that failed would write the other one alone over a client's
+   * figure. A client with campaigns on a failed source keeps its last figure (the next good run writes it); every other
+   * client is written — so a failing Instantly (retired, little or nothing sending) never freezes the EmailBison-only
+   * clients' figures (pre-deploy review, 30 Nov).
    */
   if (!result.instantly.ok || !result.bison.ok) {
-    console.warn(`[today-emails] skipped: ${!result.instantly.ok ? 'instantly' : 'bison'} step failed this run`);
-    return result;
+    console.warn(`[today-emails] ${[!result.instantly.ok && 'instantly', !result.bison.ok && 'bison'].filter(Boolean).join(' + ')} failed this run: clients with campaigns there keep their figure`);
   }
-  await updateClientsTodayEmails(ctx).catch((e) =>
+  await updateClientsTodayEmails(ctx, { instantly: result.instantly.ok, bison: result.bison.ok }).catch((e) =>
     console.warn(`[today-emails] writeback failed: ${(e as Error).message}`),
   );
   return result;
 }
 
-async function updateClientsTodayEmails(ctx: RunContext): Promise<void> {
+async function updateClientsTodayEmails(ctx: RunContext, read: { instantly: boolean; bison: boolean }): Promise<void> {
   const sb = ctx.db;
   const { data: clients } = await sb
     .from('clients')
@@ -168,7 +169,10 @@ async function updateClientsTodayEmails(ctx: RunContext): Promise<void> {
   if (!clients) return;
   let written = 0;
   for (const c of clients as { id: string; instantly_campaign_ids: string[]; bison_campaign_ids: string[] }[]) {
-    // A campaign that couldn't be read leaves this client's figure as it was (a partial sum looks like a drop).
+    // A campaign that couldn't be read, or a failed source holding any of its campaigns, leaves this client's figure
+    // as it was (a partial sum looks like a drop).
+    if (!read.instantly && (c.instantly_campaign_ids ?? []).length) continue;
+    if (!read.bison && (c.bison_campaign_ids ?? []).length) continue;
     if ([...(c.instantly_campaign_ids ?? []), ...(c.bison_campaign_ids ?? [])].some((id) => ctx.unreadableCampaigns.has(id))) continue;
     let total = 0;
     for (const cid of c.instantly_campaign_ids ?? []) total += ctx.todayInstantlyByCampaign.get(cid) ?? 0;
