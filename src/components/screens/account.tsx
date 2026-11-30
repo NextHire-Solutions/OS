@@ -4,6 +4,8 @@ import { ToolGlyph } from "@/components/shell/tool-glyph";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { MIN_PASSWORD_LENGTH } from "@/lib/identity/password";
+// Same rule as the login form: only a path on the OS is followed.
+import { safeNext } from "@/lib/http/safe-next";
 
 /*
  * Account — the one screen that is about the signed-in person, not the
@@ -130,11 +132,4 @@ export function AccountScreen({ email }: { email: string }) {
       {!me && !error ? <p style={{ fontSize: 14, color: "var(--muted)" }}>Loading…</p> : null}
     </div>
   );
-}
-
-/* Same rule as the login form: only a same-origin path is followed. */
-function safeNext(next: string): string {
-  if (!next.startsWith("/")) return "/";
-  if (next.startsWith("//") || next.startsWith("/\\")) return "/";
-  return next;
 }
