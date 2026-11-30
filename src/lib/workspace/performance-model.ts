@@ -86,6 +86,9 @@ export interface PerfClient {
   pauseDates?: string[];
 }
 
+/** The calendar month (YYYY-MM) an instant falls in, Eastern. */
+export const easternMonth = (at: Date): string => at.toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 7);
+
 const PLAN_LABEL: Record<string, string> = { production: "Production", minimum: "Minimum", partner: "Partner", "per-lead": "Pay per lead" };
 
 const monthLabel = (m: string) =>
@@ -114,7 +117,9 @@ export function performanceFrom(
   const ninety = new Date(today);
   ninety.setUTCDate(ninety.getUTCDate() - 90);
   const cutoff = ninety.toISOString().slice(0, 10);
-  const thisMonth = today.toISOString().slice(0, 7);
+  // The business's month (Eastern), the calendar revenue is keyed by (performance.ts). The UTC month turned over at
+  // 7–8pm ET on a month's last day: "Revenue this month" read $0 and an empty next-month row appeared.
+  const thisMonth = easternMonth(today);
 
   const planCounts = new Map<string, { count: number; target: number | null; min: number | null; max: number | null; mixed: boolean }>();
   for (const c of clients) {

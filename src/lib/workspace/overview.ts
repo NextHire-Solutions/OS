@@ -3,7 +3,7 @@ import "server-only";
 import { analyticsRead } from "@/lib/tools/analytics/in-process";
 import { ttlCache } from "@/lib/cache/ttl";
 import { getMasterClientList } from "@/lib/clients/master-list";
-import { performanceFrom } from "./performance-model";
+import { easternMonth, performanceFrom } from "./performance-model";
 import { interestedByDay } from "./interested";
 import { chartPoints, homeMetrics, sumWindow, type ChartPoint, type KpiWindow, type OverviewMetric } from "./overview-model";
 
@@ -162,7 +162,8 @@ export async function homeClients(): Promise<HomeClients | null> {
   try {
     const { clients } = await getMasterClientList();
     const p = performanceFrom(clients, null, null);
-    const thisMonth = new Date().toISOString().slice(0, 7);
+    const now = new Date();
+    const thisMonth = easternMonth(now); // the month performanceFrom builds rows for
     const m = p.months.find((x) => x.month === thisMonth);
     return {
       active: p.totals.active ?? 0,
@@ -172,7 +173,7 @@ export async function homeClients(): Promise<HomeClients | null> {
       net: m?.net ?? 0,
       added: m?.added ?? 0,
       churnedThisMonth: m?.churned ?? 0,
-      monthLabel: new Date().toLocaleDateString("en-US", { month: "long", timeZone: "UTC" }),
+      monthLabel: now.toLocaleDateString("en-US", { month: "long", timeZone: "America/New_York" }),
     };
   } catch {
     return null;

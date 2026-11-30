@@ -118,3 +118,16 @@ test("BrokerStaffer's own record is never counted (Eddy, 24 Oct: 'Leave BrokerSt
   const p = performanceFrom([c("active", "2026-09-01"), ours], null, null, 1, TODAY);
   assert.equal(p.totals.active, 1);
 });
+
+// Audit 30 Nov (23 Nov J8): revenue is keyed by the Eastern month, so "this month" must be too.
+test("at 11:30pm ET on the month's last day it is still that month: revenue this month is not $0, no next-month row", () => {
+  const lateOnTheLastDay = new Date("2026-12-01T04:30:00Z"); // 30 Nov, 11:30pm Eastern
+  const p = performanceFrom(
+    [{ name: "Acme", status: "active", plan: "production", weeklyTarget: 3, onboardingDate: "2026-11-03", signupDate: null, churnDate: null }],
+    new Map([["2026-11", 500]]),
+    null, 0, lateOnTheLastDay,
+  );
+  assert.equal(p.totals.revenueThisMonth, 500);
+  assert.equal(p.months[0].month, "2026-11");
+  assert.equal(p.months[0].activeAtEnd, 1);
+});
