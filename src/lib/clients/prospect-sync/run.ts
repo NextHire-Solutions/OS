@@ -113,7 +113,8 @@ export interface RunDeps {
   now?: () => Date;
   /** The portals with changes due now, longest-waiting first (migration 0046's os_prospect_sync_due_portals). */
   duePortals?: (now: Date, limit: number) => Promise<string[]>;
-  context?: (portalId: string) => Promise<Ctx | null>;
+  /** The portal's context; "gone" when the portal is not there any more; null when it could not be read just now. */
+  context?: (portalId: string) => Promise<Ctx | "gone" | null>;
   clientRecord?: (osClientId: string) => Promise<ClientRecord | null>;
   timeZone?: (healthClientId: string) => Promise<string | null>;
   /** The client's own EmailBison campaigns that still exist (Analytics' mapping, strict — never an excluded or ambiguous one). */
@@ -190,9 +191,14 @@ function realDeps(d: RunDeps) {
       if (error) throw new Error(`os_prospect_sync_due_portals: ${error.message}`);
       return ((data ?? []) as Array<{ portal_id: string }>).map((r) => String(r.portal_id));
     }),
-    context: d.context ?? (async (portalId: string): Promise<Ctx | null> => {
+    context: d.context ?? (async (portalId: string): Promise<Ctx | "gone" | null> => {
       const c = await marketContext(portalId);
-      return c ? { portalId, portalName: c.portal.name, client: c.client, mlsIds: c.mls.ids, mlsCodes: c.mls.matched.map((m) => m.code), orchClientId: c.orchClientId } : null;
+      if (c) return { portalId, portalName: c.portal.name, client: c.client, mlsIds: c.mls.ids, mlsCodes: c.mls.matched.map((m) => m.code), orchClientId: c.orchClientId };
+      // marketContext answers null both for a portal that is not there and for one it could not read: asked again, with
+      // the error checked, so a deleted portal is told apart from a moment's read error (30 Nov: a deleted portal's 31
+      // adds were retried for a week as "could not be read just now", then rang the bell).
+      const { data, error } = await createAdminSupabase().from("clients").select("id").eq("id", portalId).maybeSingle();
+      return !error && !data ? "gone" : null;
     }),
     clientRecord: d.clientRecord ?? (async (osClientId: string): Promise<ClientRecord | null> => {
       const { data, error } = await osTable("os_clients").select("name, status, aliases, areas, mls_codes, an_client_id, ch_client_id").eq("id", osClientId).maybeSingle();
@@ -514,7 +520,15 @@ async function laterChanges(portalId: string, newestClaimed: ReadonlyMap<string,
 /** One portal's claimed changes. Returns the client's name (for the bell). */
 async function runPortal(x: Deps, portalId: string, claimed: QueueRow[], b: Batch): Promise<string> {
   const ctx = await x.context(portalId);
-  // Unreadable (or gone): tried again — a moment's read error never loses the changes.
+  // Deleted: an add has no portal to go in for — said so, not retried for a week and rung as a failure. A removal still
+  // rings: that agent may still be emailed (as dropWaitingAdds, which only reaches the rows waiting at the delete — not
+  // one claimed or retrying then, nor a portal deleted anywhere else).
+  if (ctx === "gone") {
+    await b.finish(claimed.filter((r) => r.action === "add"), "skipped", "The portal was deleted — not added.");
+    await b.finish(claimed.filter((r) => r.action !== "add"), "failed", "The portal was deleted before this agent was taken out of its campaign — it may still be emailed.");
+    return portalId;
+  }
+  // Unreadable: tried again — a moment's read error never loses the changes.
   if (!ctx) {
     await b.retry(claimed, "The portal could not be read just now — trying again.");
     return portalId;

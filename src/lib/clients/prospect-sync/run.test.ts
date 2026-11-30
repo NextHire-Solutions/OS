@@ -831,6 +831,37 @@ test("a portal that can't be read just now: its changes are tried again — neve
   assert.deepEqual(db.rows("os_prospect_sync").map((r) => [r.status, r.attempts]), [["pending", 1], ["pending", 1]]);
 });
 
+test("a DELETED portal (30 Nov, live): its adds are skipped as such at once — not retried for a week and rung as failed; a removal still rings", async () => {
+  seed();
+  w.ctx = "gone";
+  queue([{ agent: "a1", action: "add", attempts: 7 }, { agent: "a2", action: "add" }, { agent: "r1", action: "remove" }]);
+  await runProspectSync(deps());
+  assert.deepEqual([rowOf("a1").status, rowOf("a1").detail], ["skipped", "The portal was deleted — not added."]);
+  assert.equal(rowOf("a2").status, "skipped");
+  assert.equal(rowOf("r1").status, "failed", "a removal not done is said: that agent may still be emailed");
+  assert.match(String(rowOf("r1").detail), /portal was deleted/);
+  const bells = callsOf("bell").map((c) => (c.args[0] as { title: string }).title);
+  assert.ok(bells.some((t) => /removal not done/.test(t)));
+  assert.ok(!bells.some((t) => /not added to the campaign/.test(t)), "no 'not added' bell for adds with no portal to go in for");
+  assert.equal(callsOf("attach").length, 0);
+});
+
+test("the real portal lookup: a portal row that is not there is 'gone'; a clients read that fails is a retry, never 'gone'", async () => {
+  seed();
+  db.seed("clients", []);
+  db.failWhen = ({ table }) => table === "clients";
+  try {
+    queue([{ agent: "a1", action: "add" }]);
+    await runProspectSync(deps({ context: undefined }));
+    assert.deepEqual([rowOf("a1").status, rowOf("a1").attempts], ["pending", 1], "unreadable: tried again");
+  } finally {
+    db.failWhen = null;
+  }
+  clock = new Date(clock.getTime() + 24 * 3_600_000);
+  await runProspectSync(deps({ context: undefined }));
+  assert.deepEqual([rowOf("a1").status, rowOf("a1").detail], ["skipped", "The portal was deleted — not added."]);
+});
+
 test("BrokerStaffer's own portal, with many MLSs: ONE campaign for all its prospects — one draft, never one per MLS (3 Nov)", async () => {
   seed();
   const BS = "54322dcf-7392-4022-918c-990ebc8469b8";
