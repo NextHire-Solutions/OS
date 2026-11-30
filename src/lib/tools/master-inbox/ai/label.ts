@@ -106,16 +106,32 @@ async function anthropic(input: ClassifyInput, userPrompt: string): Promise<stri
   return parseLabel(raw, input.candidateLabels);
 }
 
-function parseLabel(raw: string | undefined, candidates: string[]): string | null {
+/*
+ * The model's answer as one of the candidates (or null). Surrounding quotes, markdown, a "Label:" prefix and trailing
+ * punctuation are ignored before the exact match. Failing that, the LONGEST candidate the answer contains as whole
+ * words wins (audit, 30 Nov: "Not Interested." took the first candidate it contained — "Interested" — and a decline
+ * became an Interested lead: the Slack alert, a hand-off, a billed lead).
+ */
+export function parseLabel(raw: string | undefined, candidates: string[]): string | null {
   if (!raw) return null;
-  const cleaned = raw.replace(/^["'`]|["'`]$/g, "").trim();
+  const cleaned = raw
+    .trim()
+    .replace(/^[\s"'`*_]+|[\s"'`*_]+$/g, "")
+    .replace(/^label\s*:\s*/i, "")
+    .replace(/[\s.!,;:]+$/g, "")
+    .replace(/^[\s"'`*_]+|[\s"'`*_]+$/g, "")
+    .trim();
   if (cleaned.toUpperCase() === "NONE") return null;
   // Exact match wins.
   const exact = candidates.find((c) => c.toLowerCase() === cleaned.toLowerCase());
   if (exact) return exact;
-  // Otherwise, pick the first candidate that appears in the response.
-  const lowered = cleaned.toLowerCase();
-  return candidates.find((c) => lowered.includes(c.toLowerCase())) ?? null;
+  // Otherwise, the longest candidate that appears in the response as whole words ("not-interested" reads as
+  // "not interested").
+  const words = (t: string) => t.toLowerCase().replace(/[-_\s]+/g, " ").trim();
+  const lowered = words(cleaned);
+  const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const contained = candidates.filter((c) => words(c) && new RegExp(`(^|[^a-z0-9])${escape(words(c))}($|[^a-z0-9])`).test(lowered));
+  return contained.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 export const DEFAULT_SYSTEM_PROMPT = `You are a sales-inbox triage classifier. Read an email reply from a lead and pick the single best matching label from the provided list. Lean on the lead's intent and tone:

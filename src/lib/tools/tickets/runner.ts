@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { osTable } from "@/lib/clients/os-db";
 
-import { oauthConfig, tokenKeySet } from "./config";
+import { oauthConfig, syncEnabled, tokenKeySet } from "./config";
 import { clientDirectory, teamDirectory } from "./directory";
 import { GmailAuthError, GmailClient, refreshAccessToken } from "./gmail-api";
 import type { MailboxRow } from "./store";
@@ -71,7 +71,17 @@ const friendly = (e: GmailAuthError) =>
       ? "Your Google Workspace admin blocked this app's access to Gmail."
       : `Google refused access: ${e.message.slice(0, 160)}`;
 
+/**
+ * The off switches hold for EVERY run (audit, 30 Nov): "Check now" and a new connection used to sync even with
+ * OS_TICKETS_SYNC=0 (set to stop imports, e.g. after a leak) or in a process with background work off
+ * (OS_BACKGROUND_DISABLED=1, a local server pointed at production). Only the minute sweep checked them.
+ */
+export function ticketsSyncAllowed(): boolean {
+  return syncEnabled() && process.env.OS_BACKGROUND_DISABLED !== "1";
+}
+
 export async function runTicketsSync(): Promise<RunResult> {
+  if (!ticketsSyncAllowed()) return { ready: true, mailboxes: 0, synced: [], woke: 0 };
   if (flag[RUNNING]) return { ready: true, mailboxes: 0, synced: [], woke: 0, busy: true };
   flag[RUNNING] = true;
   try {

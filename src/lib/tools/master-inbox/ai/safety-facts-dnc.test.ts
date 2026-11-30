@@ -77,3 +77,21 @@ test("a refused permission (or any error but 'no such table') holds — even one
   fake.failWhen = ({ table }) => (table === "os_market_dnc_emails" ? { code: "42P01", message: 'relation "public.os_market_dnc_emails" does not exist', status: 404 } : false);
   assert.equal((await facts(t3)).doNotContact, false);
 });
+
+test("AUDIT 30 Nov: a stop label on the conversation (Unsubscribe, Do Not Contact, Add to Blocklist) is a do-not-contact", { skip }, async () => {
+  for (const name of ["Unsubscribe", "Do Not Contact", "Add to Blocklist", " do not contact "]) {
+    const t = seed();
+    fake.seed("label_assignments", [{ target_type: "thread", target_id: t, labels: { name } }]);
+    assert.equal((await facts(t)).doNotContact, true, name);
+  }
+  const t = seed();
+  fake.seed("label_assignments", [{ target_type: "thread", target_id: t, labels: { name: "Objection" } }]);
+  const f = await facts(t);
+  assert.deepEqual([f.doNotContact, f.hostileReply], [false, false], "an ordinary label holds nothing");
+});
+
+test("AUDIT 30 Nov: 'please stop sending me these' is an opt-out for the live gate", { skip }, async () => {
+  const t = seed();
+  const f = await gather({ workspaceId: "w1", threadId: t, agentId: "a1", runMode: "live", schedule: DEFAULT_SCHEDULE, lastInboundText: "Please stop sending me these.", hasRecipient: true, now: new Date("2026-10-28T15:00:00Z") });
+  assert.equal(f.unsubscribeRequested, true);
+});

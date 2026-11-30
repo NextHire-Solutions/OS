@@ -166,7 +166,8 @@ export interface SendDeps {
 }
 
 export type SendResult =
-  | { ok: true; sentAs: string; to: string; messageId: string; note?: string }
+  /** `alreadySent`: this draft had gone before (its claim says sent) — nothing new went now. */
+  | { ok: true; sentAs: string; to: string; messageId: string; note?: string; alreadySent?: true }
   /** Certainly not sent: the draft may be fixed and sent again. */
   | { ok: false; sent: false; status: number; error: string; code?: "not-ready" | "invalid" | "stale" }
   /** It may have gone: look in the Sent folder before sending again. */
@@ -248,7 +249,7 @@ async function sendOnce(deps: SendDeps, data: ReplyData, input: SendInput, actor
     return refused(503, "Tickets couldn't start sending just now, so nothing was sent. Try again in a minute.");
   }
   if (!claim.claimed) {
-    if (claim.state === "sent") return { ok: true, sentAs: from, to: plan.to.email, messageId: claim.gmailId ?? "", note: "This reply was already sent." };
+    if (claim.state === "sent") return { ok: true, sentAs: from, to: plan.to.email, messageId: claim.gmailId ?? "", note: "This reply was already sent.", alreadySent: true };
     return unsure(owner);
   }
 

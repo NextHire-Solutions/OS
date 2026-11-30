@@ -56,47 +56,89 @@ const MAX_ATTEMPTS = 5;
 /** A claim older than this is treated as abandoned — the worker died mid-flight. */
 const CLAIM_STALE_MS = 5 * 60 * 1000;
 
+/*
+ * A claim stamp: now, to the microsecond, with random microseconds — so two
+ * claims made in the same millisecond are still told apart. Postgres keeps
+ * timestamptz to the microsecond, so `claimed_at = <this>` finds exactly the
+ * rows this caller claimed.
+ */
+function claimStamp(): string {
+  const micros = String(Math.floor(Math.random() * 1000)).padStart(3, "0");
+  return new Date().toISOString().replace(/Z$/, `${micros}Z`);
+}
+
 /**
  * Queues the three introduction side effects for a thread, then runs them.
  *
  * Returns without throwing whatever happens: the caller has already applied
  * the label, and failing here would report an error for work that succeeded.
+ *
+ * THE CLAIM (audit, 30 Nov). The rows used to be written unclaimed and then
+ * run, so a drain from any open tab landing during the few seconds of n8n,
+ * Slack and Follow Up Boss calls ran them a second time: a second "new
+ * introduction" text to the client's team, a second Slack post, a second
+ * introduction to the orchestrator. Now new rows are written already claimed,
+ * and an existing row (a re-introduction, as before) is claimed only when no
+ * one else holds it — a conditional update, so two callers can never both run
+ * one row. Only the kinds this call claimed are run.
  */
 export async function enqueueIntroduction(threadId: string): Promise<void> {
+  let kinds: SideEffectKind[] = KINDS;
   try {
     const ws = await workspaceId();
     const sb = getMasterInboxSupabase();
+    const claim = claimStamp();
+    const staleBefore = new Date(Date.now() - CLAIM_STALE_MS).toISOString();
 
     // `ignoreDuplicates` leans on the unique index: a re-label finds its rows
     // already present and adds nothing.
-    await sb.from("side_effect_outbox").upsert(
+    const { error: insertError } = await sb.from("side_effect_outbox").upsert(
       KINDS.map((kind) => ({
         workspace_id: ws,
         kind,
         subject_id: threadId,
         payload: { thread_id: threadId, source: "inbox_label" },
         status: "pending",
+        claimed_at: claim,
       })),
       { onConflict: "workspace_id,kind,subject_id", ignoreDuplicates: true },
     );
+    if (insertError) throw new Error(insertError.message);
+
+    // Ours: the rows just written (this claim), and existing rows nobody is
+    // working on — finished or parked ones (a re-introduction runs them
+    // again, as the tool always has), unclaimed, or abandoned. A row another
+    // caller claimed within the last five minutes is theirs.
+    const { data, error } = await sb
+      .from("side_effect_outbox")
+      .update({ status: "pending", claimed_at: claim })
+      .eq("workspace_id", ws)
+      .eq("subject_id", threadId)
+      .in("kind", KINDS)
+      .or(`status.neq.pending,claimed_at.is.null,claimed_at.lt.${staleBefore},claimed_at.eq.${claim}`)
+      .select("kind");
+    if (error) throw new Error(error.message);
+    const claimed = new Set(((data ?? []) as Array<{ kind: SideEffectKind }>).map((r) => r.kind));
+    kinds = KINDS.filter((k) => claimed.has(k));
   } catch (error) {
     // The queue is the safety net, not the mechanism. If it is unavailable
     // the side effects below still run — they simply lose their retry.
     console.error("[outbox] could not enqueue; falling back to fire-and-forget", error);
+    kinds = KINDS;
   }
 
   // Attempt immediately, so behaviour matches the tool in the normal case.
-  await runFor(threadId);
+  await runFor(threadId, kinds);
 }
 
 /**
- * Runs every pending job for one thread.
+ * Runs the given jobs for one thread.
  *
  * Each kind is attempted independently: Slack being down must not stop the
  * Follow Up Boss push, which is the one with a client-visible consequence.
  */
-async function runFor(threadId: string): Promise<void> {
-  for (const kind of KINDS) {
+async function runFor(threadId: string, kinds: SideEffectKind[]): Promise<void> {
+  for (const kind of kinds) {
     try {
       await attempt(kind, threadId);
       await markDone(kind, threadId);
@@ -197,9 +239,9 @@ export interface DrainResult {
 /**
  * Retries whatever was left behind.
  *
- * Called on a schedule. Claims a batch first so two overlapping runs do not
- * both send the same Slack notice, and treats a stale claim as abandoned —
- * the process that took it is gone.
+ * Called on a schedule. Claims a batch first — conditionally, so two
+ * overlapping runs do not both send the same Slack notice — and treats a
+ * stale claim as abandoned: the process that took it is gone.
  */
 export async function drain(limit = 25): Promise<DrainResult> {
   const result: DrainResult = { claimed: 0, done: 0, failed: 0, error: null };
@@ -220,18 +262,29 @@ export async function drain(limit = 25): Promise<DrainResult> {
 
     if (error) throw new Error(error.message);
 
-    const rows = (Array.isArray(data) ? data : []) as {
+    const found = (Array.isArray(data) ? data : []) as { id: string }[];
+    if (found.length === 0) return result;
+
+    // The claim is conditional (audit, 30 Nov): only rows still pending and
+    // still unclaimed (or abandoned) when the update lands are ours. Two
+    // drains — two open tabs — or a drain racing enqueueIntroduction's own
+    // attempt can no longer both run the same row.
+    const { data: won, error: claimError } = await sb
+      .from("side_effect_outbox")
+      .update({ claimed_at: claimStamp() })
+      .eq("workspace_id", ws)
+      .eq("status", "pending")
+      .or(`claimed_at.is.null,claimed_at.lt.${staleBefore}`)
+      .in("id", found.map((r) => r.id))
+      .select("id, kind, subject_id");
+    if (claimError) throw new Error(claimError.message);
+
+    const rows = (Array.isArray(won) ? won : []) as {
       id: string;
       kind: SideEffectKind;
       subject_id: string;
     }[];
     result.claimed = rows.length;
-    if (rows.length === 0) return result;
-
-    await sb
-      .from("side_effect_outbox")
-      .update({ claimed_at: new Date().toISOString() })
-      .in("id", rows.map((r) => r.id));
 
     for (const row of rows) {
       try {

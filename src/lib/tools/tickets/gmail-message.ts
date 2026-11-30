@@ -60,33 +60,82 @@ export interface ParsedMessage {
   auth: SenderAuth;
 }
 
-export interface SenderAuth { dmarc: boolean; dkimDomains: string[]; spfDomain: string | null }
+/** Gmail's results, each with the domain it is about: DMARC's header.from, DKIM's signing domain, SPF's envelope domain. */
+export interface SenderAuth { dmarcDomains: string[]; dkimDomains: string[]; spfDomain: string | null }
+
+/*
+ * The header split into its result clauses (RFC 8601 resinfo, ";"-separated), with comments "( … )" dropped and every
+ * quoted string reduced to "q" — never splitting inside a quote or a comment. The values a SENDER controls (the envelope
+ * address in smtp.mailfrom, which may be a quoted local part holding ";", "=" or spaces) then can never pose as a clause
+ * or a property of Google's own (audit, 30 Nov).
+ */
+function authClauses(value: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (depth) {
+      if (ch === "\\") i++;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      continue;
+    }
+    if (ch === "(") { depth = 1; cur += " "; continue; }
+    if (ch === '"') {
+      for (i++; i < value.length && value[i] !== '"'; i++) if (value[i] === "\\") i++;
+      cur += '"q"';
+      continue;
+    }
+    if (ch === ";") { out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out.map((c) => c.replace(/\s+/g, " ").trim());
+}
+
+/** One property ("header.from", "smtp.mailfrom"…) of a clause: a whitespace-preceded ptype.property=value token. */
+function authProp(clause: string, names: string): string | null {
+  const m = new RegExp(`(?:^|\\s)(?:${names})\\s*=\\s*@?([^\\s]+)`, "i").exec(clause);
+  return m ? m[1].toLowerCase().replace(/^.*@/, "") : null;
+}
 
 /*
  * Gmail's verdict on who really sent a message (review, 20 Nov: a forged "From: client@…" from a domain without a
  * DMARC policy still reaches the inbox). Only Google's own header counts (authserv-id mx.google.com): anyone can
- * write an Authentication-Results line into the mail they send.
+ * write an Authentication-Results line into the mail they send. Within it, a result counts only from the start of its
+ * own clause ("dmarc=pass …"), with the domain it was given for (audit, 30 Nov: "dmarc=pass" matched anywhere let an
+ * envelope sender "dmarc=pass@evil.example" pass a forged client From).
  */
 export function parseAuth(headers: readonly GmailHeader[] | undefined): SenderAuth {
-  const out: SenderAuth = { dmarc: false, dkimDomains: [], spfDomain: null };
+  const out: SenderAuth = { dmarcDomains: [], dkimDomains: [], spfDomain: null };
   const ours = (headers ?? []).filter((h) => h.name.toLowerCase() === "authentication-results" && /^\s*mx\.google\.com\s*;/i.test(h.value));
   for (const h of ours.slice(0, 1)) {
-    const v = h.value.replace(/\([^)]*\)/g, " ");
-    if (/\bdmarc\s*=\s*pass\b/i.test(v)) out.dmarc = true;
-    for (const m of v.matchAll(/\bdkim\s*=\s*pass\b[^;]*?\bheader\.(?:i|d)\s*=\s*@?([^\s;]+)/gi)) out.dkimDomains.push(m[1].toLowerCase().replace(/^.*@/, ""));
-    const spf = /\bspf\s*=\s*pass\b[^;]*?\bsmtp\.mailfrom\s*=\s*([^\s;]+)/i.exec(v);
-    if (spf) out.spfDomain = spf[1].toLowerCase().replace(/^.*@/, "");
+    for (const clause of authClauses(h.value).slice(1)) {
+      const r = /^(dmarc|dkim|spf)\s*=\s*([a-z]+)\b/i.exec(clause);
+      if (!r || r[2].toLowerCase() !== "pass") continue;
+      const method = r[1].toLowerCase();
+      if (method === "dmarc") {
+        const d = authProp(clause, "header\\.from");
+        if (d) out.dmarcDomains.push(d);
+      } else if (method === "dkim") {
+        const d = authProp(clause, "header\\.i|header\\.d");
+        if (d) out.dkimDomains.push(d);
+      } else if (!out.spfDomain) {
+        out.spfDomain = authProp(clause, "smtp\\.mailfrom");
+      }
+    }
   }
   return out;
 }
 
 const aligned = (a: string, b: string) => a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
 
-/** The From address is really the sender's: DMARC passed, or DKIM / SPF passed for the From's own domain. */
+/** The From address is really the sender's: DMARC passed for the From's own domain, or DKIM / SPF passed aligned with it. */
 export function senderVerified(fromEmail: string | null, auth: SenderAuth): boolean {
   const d = (fromEmail ?? "").split("@")[1]?.toLowerCase() ?? "";
   if (!d) return false;
-  if (auth.dmarc) return true;
+  if (auth.dmarcDomains.includes(d)) return true;
   return auth.dkimDomains.some((x) => aligned(x, d)) || (!!auth.spfDomain && aligned(auth.spfDomain, d));
 }
 
@@ -290,7 +339,13 @@ function isAttachmentPart(p: GmailPart): boolean {
   return !!p.filename || disp.startsWith("attachment") || (!!p.body?.attachmentId && !/^text\/(plain|html)/i.test(p.mimeType ?? ""));
 }
 
-/** Bodies (first HTML and first plain-text part that aren't attachments) and the attachments, from a format=full message. */
+/*
+ * Bodies (first HTML and first plain-text part that aren't attachments) and the attachments, from a format=full message.
+ *
+ * An email attached to this one (message/rfc822, message/global — "forward as attachment") is SOMEONE ELSE'S email:
+ * nothing inside it is read — not its text, not its HTML, not its files (audit, 30 Nov: its body was stored and shown
+ * as the client's own words, its files listed as the client's). Same rule as quote-trim.ts for inline forwards.
+ */
 export function parseBodies(m: GmailMessage): ParsedBodies {
   let html: string | null = null;
   let text: string | null = null;
@@ -298,6 +353,7 @@ export function parseBodies(m: GmailMessage): ParsedBodies {
   const walk = (p: GmailPart | undefined) => {
     if (!p) return;
     const mime = (p.mimeType ?? "").toLowerCase();
+    if (p !== m.payload && mime.startsWith("message/")) return;
     if (p.parts?.length) {
       for (const c of p.parts) walk(c);
       return;

@@ -315,3 +315,14 @@ test("an ordinary email that only sounds like one ('Accepted: the offer') still 
   await sync(EDDY);
   assert.equal(store.messages.size, 1, "the invite isn't stored in the existing ticket");
 });
+
+test("AUDIT 30 Nov: a forged client From whose envelope sender reads 'dmarc=pass@…' is not kept", async () => {
+  const { store, eddy, sync } = setup();
+  eddy.deliver({
+    from: "john@myrehomebase.com", subject: "Wire the deposit", messageId: "forge@x", date: NOW - H, text: "spoof", auth: "none",
+    headers: [{ name: "Authentication-Results", value: "mx.google.com; spf=pass (google.com: domain of dmarc=pass@evil.example designates 6.6.6.6 as permitted sender) smtp.mailfrom=dmarc=pass@evil.example; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=myrehomebase.com" }],
+  });
+  const r = await sync(EDDY);
+  assert.equal(store.messages.size, 0, "never stored as the client's");
+  assert.equal(r.unverified, 1);
+});

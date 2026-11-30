@@ -5,7 +5,7 @@ import type { ReplyAgent } from "./agent.ts";
 import { gatherSafetyFacts } from "./safety-facts.ts";
 import { evaluate, type BlockReason } from "./safety.ts";
 import { dispatch, type OutboundAgentReply } from "./send-transport.ts";
-import { upsertThreadState, type StoredThreadState } from "./thread-state.ts";
+import { claimSendAttempt, upsertThreadState, type StoredThreadState } from "./thread-state.ts";
 
 /*
  * The live path: what happens between "the reply is written" and "the reply
@@ -71,9 +71,10 @@ export interface LiveSendInput {
  * and did not send: a precondition the route would have refused (no inbound
  * reply to hang off, no EmailBison team on the channel) or the provider
  * rejecting the request. The detail says which; `retryable` says whether the
- * release job should try again.
+ * release job should try again. `already_sending`: another run claimed this
+ * send first (claimSendAttempt) — nothing is written, the winner owns the state.
  */
-export type HoldReason = BlockReason | "send_failed";
+export type HoldReason = BlockReason | "send_failed" | "already_sending";
 
 export type LiveSendResult =
   | { status: "sent"; providerMessageId: string | null }
@@ -104,15 +105,31 @@ export async function attemptLiveSend(input: LiveSendInput): Promise<LiveSendRes
    * not after: if the process dies mid-call we want the record to say we tried,
    * because the alternative — a send that happened and a counter that says it
    * did not — is how a per-thread cap gets quietly exceeded.
+   *
+   * And it is a CLAIM (audit, 30 Nov): the increment lands only if no other
+   * run moved the counter since this one read it. Two runs on one inbound (a
+   * redelivered webhook, a webhook overlapping the release job, both apps)
+   * used to both pass the gate and both send — two replies, or two
+   * introductions with the client copied. The loser sends nothing and writes
+   * nothing: the winner owns this conversation's state.
    */
-  const attempted = (input.state?.sendsAttempted ?? 0) + 1;
-  await upsertThreadState({
+  const claim = await claimSendAttempt({
     workspaceId,
     threadId,
     agentId: agent.id,
-    sendsAttempted: attempted,
-    lastActionAt: now.toISOString(),
+    expected: input.state?.sendsAttempted ?? 0,
+    now: now.toISOString(),
   });
+  if (claim === "lost") {
+    const detail = "Another run is already sending on this conversation; nothing was sent twice.";
+    console.warn(`[agent-live] not sent thread=${threadId} agent=${agent.id} — ${detail}`);
+    return { status: "held", reason: "already_sending", detail, retryable: false };
+  }
+  if (typeof claim === "object") {
+    const detail = `The send could not be claimed (${claim.error}); held rather than risk sending twice.`;
+    await hold(input, "send_failed", detail);
+    return { status: "held", reason: "send_failed", detail, retryable: true };
+  }
 
   const payload: OutboundAgentReply = {
     workspaceId,

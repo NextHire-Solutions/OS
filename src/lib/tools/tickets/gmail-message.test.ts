@@ -140,3 +140,49 @@ test("isCalendarInvite: Google's Sender, Exchange's Content-Class, text/calendar
     assert.equal(isCalendarInvite([], s), false, s);
   }
 });
+
+test("AUDIT 30 Nov: a sender-controlled value can't pose as Google's DMARC/DKIM/SPF result", async () => {
+  const { parseAuth, senderVerified } = await import("./gmail-message.ts");
+  const h = (v: string) => [{ name: "Authentication-Results", value: v }];
+  // The envelope sender is the attacker's; From is the client's; the client's domain has no DMARC policy.
+  const forged = [
+    "mx.google.com; spf=pass (google.com: domain of dmarc=pass@evil.example designates 1.2.3.4 as permitted sender) smtp.mailfrom=dmarc=pass@evil.example; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=client.com",
+    "mx.google.com; spf=pass smtp.mailfrom=\"x; dmarc=pass header.from=client.com\"@evil.example; dmarc=none header.from=client.com",
+    "mx.google.com; spf=pass smtp.mailfrom=\"x; dkim=pass header.i=@client.com\"@evil.example",
+    "mx.google.com; spf=pass smtp.mailfrom=\"a) ; dkim=pass header.i=@client.com; (b\"@evil.example; dmarc=fail (p=NONE) header.from=client.com",
+    "mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=evil.example",
+    "mx.google.com; dkim=fail header.i=@client.com; spf=softfail smtp.mailfrom=a@client.com",
+  ];
+  for (const v of forged) assert.equal(senderVerified("john@client.com", parseAuth(h(v))), false, v);
+  // Google's own results for the client's domain still verify it.
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=client.com"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; dkim=pass header.i=@client.com header.s=s1 header.b=AbC"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; spf=pass (google.com: domain of john@client.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=john@client.com"))), true);
+  assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; spf=pass smtp.mailfrom=\"odd local\"@client.com"))), true, "a quoted local part of the client's own domain");
+});
+
+test("AUDIT 30 Nov: an email attached to the client's (forward as attachment) gives neither its body nor its files", () => {
+  const inner = (partId: string) => ({ partId, mimeType: "message/rfc822", filename: "", headers: [{ name: "Content-Type", value: "message/rfc822" }], body: { size: 900 }, parts: [
+    { partId: `${partId}.0`, mimeType: "multipart/mixed", parts: [
+      { partId: `${partId}.0.0`, mimeType: "multipart/alternative", parts: [
+        { partId: `${partId}.0.0.0`, mimeType: "text/plain", body: { data: b64("THIRD PARTY TEXT") } },
+        { partId: `${partId}.0.0.1`, mimeType: "text/html", body: { data: b64("<p>THIRD PARTY HTML</p>") } },
+      ] },
+      { partId: `${partId}.0.1`, mimeType: "application/pdf", filename: "their.pdf", headers: [{ name: "Content-Disposition", value: "attachment" }], body: { attachmentId: "X", size: 10 } },
+    ] },
+  ] });
+  // The client's note is plain text only: the inner HTML must not become the client's HTML.
+  const plainOuter = parseBodies({ id: "1", threadId: "1", payload: { mimeType: "multipart/mixed", parts: [
+    { partId: "0", mimeType: "text/plain", body: { data: b64("See below") } },
+    inner("1"),
+  ] } });
+  assert.deepEqual([plainOuter.text, plainOuter.html, plainOuter.attachments], ["See below", null, []]);
+  // The client's note is HTML only: the inner text must not become the client's text.
+  const htmlOuter = parseBodies({ id: "1", threadId: "1", payload: { mimeType: "multipart/mixed", parts: [
+    { partId: "0", mimeType: "text/html", body: { data: b64("<p>See below</p>") } },
+    inner("1"),
+    { partId: "2", mimeType: "application/pdf", filename: "mine.pdf", headers: [{ name: "Content-Disposition", value: "attachment" }], body: { attachmentId: "M", size: 5 } },
+  ] } });
+  assert.deepEqual([htmlOuter.text, htmlOuter.html], [null, "<p>See below</p>"]);
+  assert.deepEqual(htmlOuter.attachments.map((a) => a.filename), ["mine.pdf"], "only the client's own file");
+});

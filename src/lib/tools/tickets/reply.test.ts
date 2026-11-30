@@ -308,6 +308,7 @@ test("never twice across a restart: the claim is in the database, not in the ser
   const r = await sendReply(s.deps, await s.data(), input, EDDY);
   assert.ok(r.ok);
   assert.match((r as { note?: string }).note ?? "", /already sent/);
+  assert.equal((r as { alreadySent?: true }).alreadySent, true, "marked as nothing new sent (the connector reads it)");
   assert.equal(s.amy.sent.length, 1);
 });
 

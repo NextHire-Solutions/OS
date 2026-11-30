@@ -38,6 +38,14 @@ export type LabelResult =
 //
 // Returns a discriminated result so callers can report *why* a thread
 // wasn't labeled rather than just "nothing happened".
+/*
+ * Labels the AI never applies (audit, 30 Nov): Introduction announces the lead to the client (n8n text, Slack, the
+ * client's portal) — only a person's Introduce, or a delivered hand-off, labels it (the user's rule). It is left out of
+ * the candidates and an answer naming it is treated as no match, whatever the AI Labeling settings say.
+ */
+const AI_NEVER_APPLIES = new Set(["introduction"]);
+const aiMayApply = (name: string | null | undefined) => !AI_NEVER_APPLIES.has((name ?? "").trim().toLowerCase());
+
 export async function labelInboundMessage(input: LabelInboundInput): Promise<LabelResult> {
   const cfg = await loadAiConfigWithKey(input.workspaceId);
   if (!cfg) return { status: "skipped_no_config" };
@@ -68,9 +76,9 @@ export async function labelInboundMessage(input: LabelInboundInput): Promise<Lab
     .order("sort_order", { ascending: true });
   if (!labelRows || labelRows.length === 0) return { status: "skipped_no_labels" };
 
-  const candidateNames = cfg.category_set.length > 0
+  const candidateNames = (cfg.category_set.length > 0
     ? cfg.category_set
-    : labelRows.map((l) => l.name);
+    : labelRows.map((l) => l.name)).filter(aiMayApply);
 
   let chosen: string | null = null;
   try {
@@ -103,7 +111,7 @@ export async function labelInboundMessage(input: LabelInboundInput): Promise<Lab
     labelRows.find((l) => l.name.toLowerCase() === "unable to categorize") ?? null;
 
   let labelRow = chosen
-    ? labelRows.find((l) => l.name.toLowerCase() === chosen.toLowerCase()) ?? null
+    ? labelRows.find((l) => aiMayApply(l.name) && l.name.toLowerCase() === chosen.toLowerCase()) ?? null
     : null;
   if (!labelRow) {
     const fallback = findFallback();
@@ -282,10 +290,10 @@ export async function backfillLabelsForWorkspace(
     result.skipped_no_labels = 1;
     return result;
   }
-  const candidateNames = cfg.category_set.length > 0
+  const candidateNames = (cfg.category_set.length > 0
     ? cfg.category_set
-    : labelRows.map((l) => l.name);
-  const labelByName = new Map(labelRows.map((l) => [l.name.toLowerCase(), l]));
+    : labelRows.map((l) => l.name)).filter(aiMayApply);
+  const labelByName = new Map(labelRows.filter((l) => aiMayApply(l.name)).map((l) => [l.name.toLowerCase(), l]));
   // Fallback label used when the model returns NONE or a name that
   // doesn't match a candidate — see comment in labelInboundMessage.
   const fallbackLabel = labelByName.get("unable to categorize") ?? null;

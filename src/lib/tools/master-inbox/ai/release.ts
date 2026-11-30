@@ -75,7 +75,7 @@ export async function releaseHeldReplies(
   limit = 50,
 ): Promise<ReleaseReport> {
   const report: ReleaseReport = { scanned: 0, sent: 0, stillHeld: 0, cleared: 0, skipped: 0, outcomes: [] };
-  const held = await loadHeldStates(workspaceId, limit);
+  const held = await loadHeldStates(workspaceId, limit, { releasable: true });
   if (held.length === 0) return report;
 
   const agents = await loadAgents(workspaceId);

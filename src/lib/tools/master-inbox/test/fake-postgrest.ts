@@ -131,6 +131,12 @@ export class FakePostgrest {
         // turned "%x%" into "..*x..*", which needs a character after x and so never matched at the end.
         const pattern = v.slice(6).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/[%*]/g, ".*");
         if (str === null || !new RegExp(`^${pattern}$`, "i").test(str)) return false;
+      } else if (v.startsWith("not.in.(")) {
+        const unwanted = v
+          .slice(8, -1)
+          .split(",")
+          .map((s) => s.replace(/^"|"$/g, ""));
+        if (str !== null && unwanted.includes(str)) return false;
       } else if (v.startsWith("in.(")) {
         const wanted = v
           .slice(4, -1)

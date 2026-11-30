@@ -5,10 +5,11 @@ import { sendWindow } from "./schedule.ts";
 import {
   DEFAULT_LIMITS,
   looksLikeNeedsHumanReview,
-  looksLikeUnsubscribe,
   type SafetyFacts,
   type SafetyLimits,
 } from "./safety.ts";
+import { isStopContactLabel } from "../portals/stop-person-plan.ts";
+import { looksLikeOptOut } from "../relay/rules.ts";
 import type { AgentSchedule, RunMode } from "./agent-config.ts";
 
 /*
@@ -63,6 +64,10 @@ export async function gatherSafetyFacts(input: GatherFactsInput): Promise<Safety
   // that label and have the agent respect it without a code change.
   let hostileReply = true;
   let needsReviewLabel = true;
+  // A label that STOPS the person (Unsubscribe, Do Not Contact, Add to Blocklist — stop-person-plan.ts) is a
+  // do-not-contact (audit, 30 Nov: only Hostile was read, so a Live agent could email someone the team, or the AI,
+  // had marked Do Not Contact; the EmailBison blacklist does not stop a reply sent through /replies/{id}/reply).
+  let stopLabel = false;
   try {
     const { data, error } = await admin
       .from("label_assignments")
@@ -77,6 +82,7 @@ export async function gatherSafetyFacts(input: GatherFactsInput): Promise<Safety
       })
       .filter(Boolean);
     hostileReply = names.includes("hostile");
+    stopLabel = names.some((n) => n !== "hostile" && isStopContactLabel(n));
     needsReviewLabel = names.some((n) => n.includes("needs human review") || n === "escalate");
   } catch (err) {
     console.error("[agent-safety] label lookup failed; holding", err);
@@ -192,8 +198,10 @@ export async function gatherSafetyFacts(input: GatherFactsInput): Promise<Safety
   return {
     liveSendingEnabled: liveSendingEnabled(),
     runMode: input.runMode,
-    doNotContact,
-    unsubscribeRequested: looksLikeUnsubscribe(input.lastInboundText),
+    doNotContact: doNotContact || stopLabel,
+    // The relay's wider opt-out reading ("please stop sending me these", "leave me alone") on top of the unsubscribe
+    // phrases (audit, 30 Nov).
+    unsubscribeRequested: looksLikeOptOut(input.lastInboundText),
     hostileReply,
     needsHumanReview: needsReviewLabel || looksLikeNeedsHumanReview(input.lastInboundText),
     sendsMadeOnThread,

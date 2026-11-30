@@ -152,14 +152,22 @@ export async function upsertThreadState(input: UpsertStateInput): Promise<boolea
   return true;
 }
 
-/** Everything a live agent wrote and could not send yet. Drives ai/release.ts. */
-export async function loadHeldStates(workspaceId: string, limit = 50): Promise<StoredThreadState[]> {
+/**
+ * Everything a live agent wrote and could not send yet. Drives ai/release.ts.
+ *
+ * `releasable`: only conversations the release job can still act on — not `stopped` or `handed_over`, which keep
+ * their hold_reason for the record (audit, 30 Nov: the 50 oldest were read, so once 50 terminal holds existed the
+ * release job saw only them, forever, and replies held outside the send window were never released).
+ */
+export async function loadHeldStates(workspaceId: string, limit = 50, opts: { releasable?: boolean } = {}): Promise<StoredThreadState[]> {
   const admin = createAdminSupabase();
-  const { data, error } = await admin
+  let query = admin
     .from("agent_thread_state")
     .select(COLUMNS)
     .eq("workspace_id", workspaceId)
-    .not("hold_reason", "is", null)
+    .not("hold_reason", "is", null);
+  if (opts.releasable) query = query.not("status", "in", "(stopped,handed_over)");
+  const { data, error } = await query
     .order("held_at", { ascending: true })
     .limit(limit);
   if (error) {
@@ -167,4 +175,44 @@ export async function loadHeldStates(workspaceId: string, limit = 50): Promise<S
     return [];
   }
   return (data ?? []).map((r) => toState(r as unknown as Record<string, unknown>));
+}
+
+export type SendClaim = "claimed" | "lost" | "unavailable" | { error: string };
+
+/**
+ * Claim the next automated send on a conversation (audit, 30 Nov): sends_attempted moves from the value this run read
+ * to one more, ONLY if no other run has moved it since — a compare-and-set. Two runs that read the same state (a
+ * webhook redelivered, a webhook overlapping the release job) used to both pass the gate and both send; now one wins
+ * and the other is told "lost". A conversation with no state row yet (expected 0) is claimed by creating the row.
+ * "unavailable": the table is not there (migration 0009 not run) — no claim is possible, as before.
+ */
+export async function claimSendAttempt(input: {
+  workspaceId: string;
+  threadId: string;
+  agentId: string;
+  /** sends_attempted as this run read it (0 when it read no row). */
+  expected: number;
+  now: string;
+}): Promise<SendClaim> {
+  const admin = createAdminSupabase();
+  const { data, error } = await admin
+    .from("agent_thread_state")
+    .update({ sends_attempted: input.expected + 1, last_action_at: input.now })
+    .eq("thread_id", input.threadId)
+    .eq("agent_id", input.agentId)
+    .eq("sends_attempted", input.expected)
+    .select("id");
+  if (error) return isMissingTable(error.message) ? "unavailable" : { error: error.message };
+  if ((data ?? []).length > 0) return "claimed";
+  if (input.expected !== 0) return "lost";
+  // No row matched: either another run moved it on, or there is no row yet — create it, unless one appeared.
+  const { data: made, error: insErr } = await admin
+    .from("agent_thread_state")
+    .upsert(
+      { workspace_id: input.workspaceId, thread_id: input.threadId, agent_id: input.agentId, sends_attempted: 1, last_action_at: input.now },
+      { onConflict: "thread_id,agent_id", ignoreDuplicates: true },
+    )
+    .select("id");
+  if (insErr) return isMissingTable(insErr.message) ? "unavailable" : { error: insErr.message };
+  return (made ?? []).length > 0 ? "claimed" : "lost";
 }
