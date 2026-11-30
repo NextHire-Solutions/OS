@@ -429,9 +429,26 @@ export async function clientRankingsTool(options: {
   const signal = options.signal ?? "behind_target";
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
 
-  const roster = await resolveAll();
+  /*
+   * The counting rules (30 Nov audit): Demo Portal, BrokerStaffer and the other known non-clients are never listed,
+   * and several portals are ONE client — a portal whose client Client Health tracks through another portal is not
+   * "not covered", and an uncovered client is named once, by its client name.
+   */
+  const roster = (await resolveAll()).filter((c) => !isKnownNonClient(c.name));
   const covered = roster.filter((c) => c.clientHealthId);
-  const notCovered = roster.filter((c) => !c.clientHealthId).map((c) => c.name);
+  const masters = await getMasterClientList().then((m) => m.clients).catch(() => []);
+  const masterOf = new Map<string, { id: string; name: string }>();
+  for (const m of masters) for (const l of m.portal.links ?? []) masterOf.set(l.id, { id: m.id, name: m.name });
+  const coveredMasters = new Set(covered.map((c) => masterOf.get(c.id)?.id).filter(Boolean));
+  const notCovered = [...new Set(
+    roster
+      .filter((c) => !c.clientHealthId)
+      .filter((c) => {
+        const m = masterOf.get(c.id);
+        return !m || (!coveredMasters.has(m.id) && !isKnownNonClient(m.name));
+      })
+      .map((c) => masterOf.get(c.id)?.name ?? c.name),
+  )];
 
   let rows: Array<Record<string, unknown>>;
   try {
