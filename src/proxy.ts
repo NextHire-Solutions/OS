@@ -3,6 +3,7 @@ import { readSsoCookie, verifySso } from "@/lib/bs-auth";
 import { grantsForRequest } from "@/lib/workspace/tool-paths";
 import { preSplitToolGrants } from "@/lib/workspace/switch-transition";
 import { tokenRouteOpen } from "@/lib/http/token-routes";
+import { routedPath } from "@/lib/http/routed-path";
 import { PROXY_ALLOWLIST as MASTER_INBOX_PUBLIC } from "@/lib/tools/master-inbox/webhooks/public-paths";
 
 /** Routes an x-admin-token may open without a session. Exact paths, no prefixes. */
@@ -123,7 +124,17 @@ function isPublic(pathname: string): boolean {
 }
 
 export async function proxy(request: NextRequest) {
-  const { pathname, search } = request.nextUrl;
+  const { pathname: rawPathname, search } = request.nextUrl;
+  /*
+   * Every decision below is made on the path Next ROUTES on — the decoded one (30 Nov audit; lib/http/routed-path.ts).
+   * The raw path, still percent-encoded, let `/api/tools/%6Daster-inbox/portals` run the portals route with no switch
+   * checked. An address that would not decode, or whose decoded form hides an extra `/`, `..` or control character,
+   * is refused here before anything else.
+   */
+  const pathname = routedPath(rawPathname);
+  if (pathname === null) {
+    return NextResponse.json({ error: "Bad request" }, { status: 400 });
+  }
   const secret = process.env.AUTH_SECRET;
 
   // Without a secret nothing can be verified. Fail closed rather than open,
@@ -219,7 +230,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("next", `${pathname}${search}`);
+    loginUrl.searchParams.set("next", `${rawPathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
 
@@ -240,9 +251,11 @@ export async function proxy(request: NextRequest) {
   // A session signed before the 15 Oct switch split is read as it was meant (switch-transition.ts).
   const grants = preSplitToolGrants(session.grants, session.iat);
 
-  // Any one of the switches opens it (15 Oct: one tool's sections can have several — tool-paths.ts).
-  const needed = grantsForRequest(pathname, request.method);
-  if (needed && !needed.some((g) => grants.includes(g))) {
+  // Any one of the switches opens it (15 Oct: one tool's sections can have several — tool-paths.ts). Both the decoded
+  // path and the raw one must be satisfied (30 Nov): a dynamic route is matched on the raw form, a static one on either.
+  const needed = [grantsForRequest(pathname, request.method), grantsForRequest(rawPathname, request.method)]
+    .find((n) => n && !n.some((g) => grants.includes(g)));
+  if (needed) {
     const tool = needed[0];
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(

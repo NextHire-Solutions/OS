@@ -174,7 +174,14 @@ export function grantsForRequest(pathname: string, method = "GET"): ToolId[] | n
   return tool ? [tool] : null;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/*
+ * The inbox's own routes under /api/tools/master-inbox/clients/ — every other address there is the dynamic
+ * /clients/[id] route (one portal's settings) and needs Client Portals. Listed by name, not by "the id looks like a
+ * UUID": Next hands the route its id DECODED, so a UUID with one hex digit percent-encoded, or with `%20` after it,
+ * failed that test here, was filed under Master Inbox, and still reached the portal's settings — its link included
+ * (30 Nov audit). proxy-encoded.test.ts keeps this list equal to the folder's static routes.
+ */
+export const MASTER_INBOX_CLIENT_FEEDS: ReadonlySet<string> = new Set(["intro-stats", "intros", "portals", "status"]);
 
 /*
  * The Master Inbox routes that belong to Client Portals.
@@ -189,17 +196,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *   /portal/<token>/…      one portal's pipeline, notes, stages, stage labels,
  *                          conversation, CSV and CRM push — the drill-down
  *   /portals               the read-only list of portals
- *   /clients/<uuid>        one portal's settings: Live, SMS, its URL, delete
- *   /clients/<uuid>/…      anything under one portal (the delete preview)
+ *   /clients/<id>          one portal's settings: Live, SMS, its URL, delete
+ *   /clients/<id>/…        anything under one portal (the delete preview)
  *
  * NOT here, on purpose — the inbox uses them: /clients (the client picker),
  * /clients/status (the Clients panel's dots), /clients/intro-stats,
- * /clients/intros and /clients/portals (token-authenticated feeds).
+ * /clients/intros and /clients/portals (token-authenticated feeds) —
+ * MASTER_INBOX_CLIENT_FEEDS above.
  */
 function isPortalsApi(parts: string[]): boolean {
   const [, , , family, next] = parts;
   if (family === "portal" || family === "portals") return true;
-  return family === "clients" && !!next && UUID.test(next);
+  return family === "clients" && !!next && !MASTER_INBOX_CLIENT_FEEDS.has(next);
 }
 
 /** Every tool id, for tests that must not drift from the source list. */
