@@ -207,7 +207,8 @@ export async function proxy(request: NextRequest) {
    * for lacking a browser session. The in-process scheduler and the UI's
    * Sync buttons never take this path.
    */
-  if (CRON_BEARER_ROUTES.has(pathname) && request.headers.get("authorization")?.startsWith("Bearer ")) {
+  // Only for a caller WITHOUT a staff session (30 Nov audit): with one, a made-up bearer skipped the switch check below.
+  if (!session && CRON_BEARER_ROUTES.has(pathname) && request.headers.get("authorization")?.startsWith("Bearer ")) {
     return NextResponse.next();
   }
 

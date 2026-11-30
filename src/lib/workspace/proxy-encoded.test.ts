@@ -206,3 +206,22 @@ test("routedPath: plain addresses unchanged, encoded ones decoded, ambiguous one
     assert.equal(routedPath(p), null, p);
   }
 });
+
+/*
+ * A Bearer header skipped the switch check on the cron routes even with a staff cookie (w2-security L1): someone with
+ * only Tickets added `Authorization: Bearer x` and reached analytics sync/run, whose handler then fell back to the
+ * session. The bearer opens the route only to a caller WITHOUT a staff session — a real scheduler has none.
+ */
+test("a made-up Bearer header no longer skips the switch check for a signed-in person", async () => {
+  const send = async (grants: string[] | null, auth: string | null) => {
+    const headers: Record<string, string> = {};
+    if (grants) headers.cookie = await cookieFor(grants);
+    if (auth) headers.authorization = auth;
+    const res = await proxy(new NextRequest(new URL("/api/tools/analytics/sync/run?job=sync-senders", "https://os.brokerstaffer.com"), { method: "POST", headers }));
+    return res.headers.get("x-middleware-next") === "1" ? "open" : String(res.status);
+  };
+  assert.equal(await send(["tickets"], "Bearer x"), "403");
+  assert.equal(await send(["analytics"], "Bearer x"), "open", "the right switch, as without the header");
+  assert.equal(await send(null, "Bearer cron-secret"), "open", "a scheduler: no session, its handler checks the secret");
+  assert.equal(await send(null, null), "401");
+});
