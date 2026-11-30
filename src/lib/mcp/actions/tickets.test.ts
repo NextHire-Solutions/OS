@@ -357,9 +357,18 @@ test("review: a used snooze code retried after its time passed still says 'alrea
 
 test("live finding, 28 Nov: a second code for a reply that already went says nothing new was sent (not 'sent')", { skip }, async () => {
   await load(); reset();
-  world.send = { ok: true, sentAs: "amy@brokerstaffer.com", to: "jane@homebase.com", messageId: "g1", note: "This reply was already sent." };
+  world.send = { ok: true, sentAs: "amy@brokerstaffer.com", to: "jane@homebase.com", messageId: "g1", note: "This reply was already sent.", alreadySent: true };
   const d = deps();
   const p = await run(tk.ticketReply, { ticket: "42", text: "Resent." }, d);
   const r = await run(tk.ticketReply, { ticket: "42", text: "Resent.", confirm: p.confirm }, d);
   assert.deepEqual(r.result, { ticket: "42", sent: false, alreadySent: true, note: "This exact reply was already sent from amy@brokerstaffer.com to jane@homebase.com; nothing new was sent." });
+});
+
+test("AUDIT 30 Nov: a reply sent now whose recording failed (it carries a note) is reported as SENT", { skip }, async () => {
+  await load(); reset();
+  world.send = { ok: true, sentAs: "amy@brokerstaffer.com", to: "jane@homebase.com", messageId: "g2", note: "Sent. It may take a minute to show in the ticket." };
+  const d = deps();
+  const p = await run(tk.ticketReply, { ticket: "42", text: "Thanks Jane." }, d);
+  const r = await run(tk.ticketReply, { ticket: "42", text: "Thanks Jane.", confirm: p.confirm }, d);
+  assert.deepEqual(r.result, { ticket: "42", sent: true, from: "amy@brokerstaffer.com", to: "jane@homebase.com" });
 });
