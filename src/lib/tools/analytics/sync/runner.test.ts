@@ -19,26 +19,38 @@ interface Call {
   verb: string;
   payload?: unknown;
   options?: unknown;
+  selected?: boolean;
   filters: Array<[string, ...unknown[]]>;
 }
 
-function stub(state: Record<string, unknown> | null) {
+function stub(
+  state: Record<string, unknown> | null,
+  opts: { claimWins?: boolean; stateError?: string } = {},
+) {
   const calls: Call[] = [];
+  const claimWins = opts.claimWins ?? true;
   const client = {
     from(table: string) {
       const call: Call = { table, verb: "", filters: [] };
       calls.push(call);
+      // The lock claim is the sync_state write that asks for its row back
+      // (upsert/update … .select): it returns the row only when it won.
+      const isClaim = () =>
+        table === "sync_state" && (call.verb === "upsert" || call.verb === "update") && call.selected;
       const result = () =>
         table === "sync_state" && call.verb === "select"
-          ? { data: state }
-          : table === "sync_runs" && call.verb === "insert"
-            ? { data: { id: 7 } }
-            : { data: null };
+          ? opts.stateError ? { data: null, error: { message: opts.stateError } } : { data: state }
+          : isClaim()
+            ? { data: claimWins ? [{ job_name: "x" }] : [] }
+            : table === "sync_runs" && call.verb === "insert"
+              ? { data: { id: 7 } }
+              : { data: null };
       const b: Record<string, unknown> = {};
       for (const verb of ["select", "update", "upsert", "insert"]) {
         b[verb] = (payload?: unknown, options?: unknown) => {
           // insert(...).select("id") — the first verb names the statement.
           if (!call.verb) Object.assign(call, { verb, payload, options });
+          else if (verb === "select") call.selected = true;
           return b;
         };
       }
@@ -82,7 +94,7 @@ test("a fresh job takes the lock, runs, and releases with the watermark", async 
   assert.equal(locked.job_name, "sync-entities");
   assert.equal(locked.team_id, 2);
   assert.ok(typeof locked.running_since === "string");
-  assert.deepEqual(lock.options, { onConflict: "job_name,team_id" });
+  assert.deepEqual(lock.options, { onConflict: "job_name,team_id", ignoreDuplicates: true });
 
   const [release] = find(calls, "sync_state", "update");
   const released = release.payload as Record<string, unknown>;
@@ -90,7 +102,11 @@ test("a fresh job takes the lock, runs, and releases with the watermark", async 
   assert.equal(released.consecutive_failures, 0);
   assert.equal(released.last_error, null);
   assert.equal(released.watermark_at, "2026-09-15T00:00:00Z");
-  assert.deepEqual(release.filters, [["eq", "job_name", "sync-entities"], ["eq", "team_id", 2]]);
+  assert.deepEqual(release.filters, [
+    ["eq", "job_name", "sync-entities"],
+    ["eq", "team_id", 2],
+    ["eq", "running_since", locked.running_since],
+  ]);
 
   const [run] = find(calls, "sync_runs", "update");
   const closed = run.payload as Record<string, unknown>;
@@ -153,6 +169,7 @@ test("five consecutive failures open the circuit", async () => {
   assert.equal(outcome.status, "circuit-open");
   assert.match(outcome.error ?? "", /5 consecutive failures/);
   assert.equal(find(calls, "sync_state", "upsert").length, 0);
+  assert.equal(find(calls, "sync_state", "update").length, 0);
 });
 
 test("a failure keeps the old watermark and counts against the breaker", async () => {
@@ -162,7 +179,7 @@ test("a failure keeps the old watermark and counts against the breaker", async (
   assert.equal(outcome.status, "error");
   assert.equal(outcome.error, "feed 502");
 
-  const [release] = find(calls, "sync_state", "update");
+  const [, release] = find(calls, "sync_state", "update");
   const payload = release.payload as Record<string, unknown>;
   assert.equal(payload.running_since, null);
   assert.equal(payload.consecutive_failures, 3);
@@ -183,4 +200,46 @@ test("cursor writers scope to the job and team", async () => {
   assert.deepEqual(byDate.filters, [["eq", "job_name", "sync-instantly-day-stats-backfill"], ["eq", "team_id", 2]]);
   assert.deepEqual(byText.payload, { cursor_text: null });
   assert.deepEqual(byText.filters, [["eq", "job_name", "sync-instantly-leads"], ["eq", "team_id", 2]]);
+});
+
+test("the lock is a conditional write: a caller that loses the claim does not run", async () => {
+  // Two callers both read "not running"; the database lets only one write win.
+  const { sb, calls } = stub({ running_since: null, consecutive_failures: 0 }, { claimWins: false });
+  let ran = false;
+  const outcome = await runJob("sync-senders", 2, async () => ((ran = true), {}), sb);
+
+  assert.equal(ran, false);
+  assert.equal(outcome.status, "skipped");
+  assert.equal(outcome.error, "already running");
+  const [claim] = find(calls, "sync_state", "update");
+  assert.deepEqual(claim.filters, [
+    ["eq", "job_name", "sync-senders"],
+    ["eq", "team_id", 2],
+    ["is", "running_since", null],
+  ]);
+  assert.equal(find(calls, "sync_runs", "insert").length, 0, "no run row for a run that never started");
+});
+
+test("a stale lock is stolen only if it is still the lock that was read", async () => {
+  const seen = ago(11 * 60_000);
+  const { sb, calls } = stub({ running_since: seen, consecutive_failures: 0 }, { claimWins: false });
+  let ran = false;
+  const outcome = await runJob("sync-replies", 2, async () => ((ran = true), {}), sb);
+
+  assert.equal(ran, false, "another caller stole it first");
+  assert.equal(outcome.status, "skipped");
+  const [claim] = find(calls, "sync_state", "update");
+  assert.deepEqual(claim.filters.at(-1), ["eq", "running_since", seen]);
+  assert.equal(find(calls, "sync_runs", "update").length, 0, "the loser does not reap runs");
+});
+
+test("an unreadable state row runs nothing (no lock check, no breaker check otherwise)", async () => {
+  const { sb, calls } = stub(null, { stateError: "connection reset" });
+  let ran = false;
+  const outcome = await runJob("sync-entities", 2, async () => ((ran = true), {}), sb);
+
+  assert.equal(ran, false);
+  assert.equal(outcome.status, "error");
+  assert.match(outcome.error ?? "", /connection reset/);
+  assert.equal(calls.length, 1, "only the state read");
 });
