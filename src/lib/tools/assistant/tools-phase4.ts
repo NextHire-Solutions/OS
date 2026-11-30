@@ -160,22 +160,44 @@ export async function recentRepliesTool(options: { client?: string; label?: stri
      * newest 400 would make "their last reply" mean "their last reply among
      * some of their threads".
      */
-    const { data } = await mi
+    const { data, error } = await mi
       .from("threads").select("id").eq("client_id", match.id)
       .order("updated_at", { ascending: false }).limit(400);
+    if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
     threadIds = ((data ?? []) as Array<{ id: string }>).map((t) => t.id);
     if (!threadIds.length) return { client: clientName, replies: [], note: "This client has no threads." };
   }
 
   // A label narrows to a kind of reply — "the last interested lead".
   if (options.label) {
-    const { data } = await mi
-      .from("v_reply_labels").select("thread_id")
-      .ilike("label_name", options.label)
-      .order("labelled_at", { ascending: false })
-      .limit(400);
-    const labelled = ((data ?? []) as Array<{ thread_id: string }>).map((r) => r.thread_id);
-    threadIds = threadIds ? threadIds.filter((id) => labelled.includes(id)) : labelled;
+    let labelled: string[];
+    if (threadIds) {
+      /*
+       * The client's OWN threads with that label (30 Nov audit). It used to take the business's newest 400 labels and
+       * keep the client's among them — about six days of labels — so a client whose last Interested reply was a week
+       * old got "No replies match that label". 150 ids a read keeps the URL short.
+       */
+      const hits: Array<{ thread_id: string; labelled_at: string | null }> = [];
+      for (let i = 0; i < threadIds.length; i += 150) {
+        const { data, error } = await mi
+          .from("v_reply_labels").select("thread_id, labelled_at")
+          .ilike("label_name", options.label)
+          .in("thread_id", threadIds.slice(i, i + 150));
+        if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
+        hits.push(...((data ?? []) as typeof hits));
+      }
+      hits.sort((a, b) => String(b.labelled_at ?? "").localeCompare(String(a.labelled_at ?? "")));
+      labelled = [...new Set(hits.map((r) => r.thread_id))];
+    } else {
+      const { data, error } = await mi
+        .from("v_reply_labels").select("thread_id")
+        .ilike("label_name", options.label)
+        .order("labelled_at", { ascending: false })
+        .limit(400);
+      if (error) return { error: `Master Inbox could not be read: ${describeDbError(error)}` };
+      labelled = ((data ?? []) as Array<{ thread_id: string }>).map((r) => r.thread_id);
+    }
+    threadIds = labelled;
     if (!threadIds.length) {
       return { client: clientName, label: options.label, replies: [], note: "No replies match that label in the recent window." };
     }
