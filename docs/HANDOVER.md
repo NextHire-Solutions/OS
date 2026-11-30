@@ -12,6 +12,7 @@ figure will age, the query that produced it is given so you can re-run it.
 |---|---|
 | **0** | [Read this first](#0-read-this-first) — what this project is, in five minutes |
 | **0.0** | [SECURITY — staff pages open without signing in (found 22 October)](#00-security--staff-pages-open-without-signing-in-found-22-october) — fixed on main and on a hotfix branch; deploy the hotfix first when Railway accepts deploys |
+| **0.34** | [Full audit of every system — 30 November](#034-full-audit-of-every-system--30-november) — **LIVE 30 Nov 18:08 UTC (main 7d4af77, Railway e214d8ee)**: 86 fixes (security, inbox, Tickets, campaigns, money, portal, Client Health, jobs, UI); decisions still open, listed in the section
 | **0.33** | [Claude connector: Tickets — status, assign, snooze, note, reply — 28 November](#033-claude-connector-tickets--status-assign-snooze-note-reply--28-november) — **ALL LIVE 27 Nov**: ticket_update + ticket_note ON 22:11, ticket_reply ON 22:25 after the user's explicit yes; all live-tested on test ticket #43 (removed); latest deploy b96e6ec1 (a2bf4b1)
 | **0.32** | [Claude connector: create a campaign, add agents from the agent database — 28 November](#032-claude-connector-create-a-campaign-add-agents-from-the-agent-database--28-november) — **LIVE 27 Nov** (deploy 98b240ca; actions on via a95e3ff0); live test passed on #1423 (deleted); 10 test leads left in EmailBison, see the section
 | **0.31** | [Claude connector: more actions — positive replies, introduce/reply, labels, one campaign — 27 November](#031-claude-connector-more-actions--positive-replies-introducereply-labels-one-campaign--27-november) — **LIVE 27 Nov 17:53 UTC (main 506cf7c = Railway bb8ef155)**; ON: snooze, labels, client campaigns + the five one-campaign actions; OFF until a live send is verified: inbox_reply, inbox_introduce
@@ -241,6 +242,44 @@ OS_PORTAL_BLOCK_ENABLED, the Turnstile keys (waiting on the client's
 hostname). Open decisions for the user: whether to change the client portal
 links (anyone who found the hole could have copied them), and Railway's
 recommendation to revoke the secrets stored in Railway.
+
+---
+
+## 0.34 Full audit of every system — 30 November
+
+**LIVE 30 Nov 18:08 UTC — main `7d4af77`, Railway `e214d8ee`** (deployed right after the 18:00 Client Health slot).
+The user asked for a deep audit of every OS system and its UI. Five parallel auditors (security, inbox + Tickets,
+campaigns, money, portal + clients + Client Health + jobs + Assistant) re-checked every 23 Nov finding (most had never
+been fixed) and reviewed everything since. Full reports: the session scratchpad `audit3/*.md` (security.md lists all
+226 state-changing routes with their checks).
+
+**Before deploying:** three independent reviewers read all 86 commits for regressions (no blockers; one refinement
+made: Client Health "Emails today" keeps only a failed source's own clients' figures, 7d4af77); tsc 0 errors;
+4,386/4,386 tests; the branch ran locally against live data with every outside write refused (proxy rules, connector
+smoke 0 problems, 50 pages x 1440/1100/390: 46 issues gone, none new; old vs new timings side by side: no slowdown).
+**After deploying:** health 200, the proxy rules re-checked live, connector smoke 66 tools / 0 problems, clean start
+(every scheduler started; first Analytics and billing-watch runs ok).
+
+**What changed (headline):** encoded-address permission bypass closed (141 routes); changes with a staff session only
+from the OS's own pages (cross-site 403; webhooks, crons, connector, server-to-server unaffected); forged Tickets
+senders refused; an introduction's side effects can't run twice; our own emails no longer filed as the lead's;
+"Not Interested." no longer Interested; Analytics sync reads every campaign and its lock is a conditional write;
+creates never resent after an error; Client Health sync never wipes data on an empty answer; one failing job can't stop
+the rest; pay-per-lead never bills a corrected lead; portal notes/entries past 400/1,000; big Select-all no longer
+freezes the server; UI fixes (Reply agent tiles, Assistant at narrow widths, Integrations on a phone, chat button
+clearance, hand-off header, Home wording).
+
+**Still open — the owner's decisions (patches ready in scratchpad audit3/*/patches):** who may change a client's status
+or delete it; staff addresses on portal sign-in lists; Market export for the Client Portals switch; commissions while a
+client isn't paying; `ticket_reply` via Claude (text in a ticket could steer it); Sequence tab H2; sign-in throttles;
+Amy on named lists; billing in the Assistant for non-Billing-tab admins.
+
+**Live findings, not code:** Database `bison-cron` fails every run since ~20 Nov (`scripts/cron-bison-sync.mjs`
+defaults `APP_URL` to the removed web-production-34f4a address; fix = set `APP_URL=https://db.brokerstaffer.com` on
+bison-cron, the user's call); no EmailBison campaign sent 26–29 Nov (all completed/paused; renewals since); DNS for
+onboarding/clients/analytics still up; Railway now says railway.json keeps working until 2027-01-01.
+
+**Trap learned:** parallel agents in worktrees must never `git stash` (refs/stash is shared; pops swapped changes).
 
 ---
 
