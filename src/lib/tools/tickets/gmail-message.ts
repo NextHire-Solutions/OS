@@ -339,7 +339,13 @@ function isAttachmentPart(p: GmailPart): boolean {
   return !!p.filename || disp.startsWith("attachment") || (!!p.body?.attachmentId && !/^text\/(plain|html)/i.test(p.mimeType ?? ""));
 }
 
-/** Bodies (first HTML and first plain-text part that aren't attachments) and the attachments, from a format=full message. */
+/*
+ * Bodies (first HTML and first plain-text part that aren't attachments) and the attachments, from a format=full message.
+ *
+ * An email attached to this one (message/rfc822, message/global — "forward as attachment") is SOMEONE ELSE'S email:
+ * nothing inside it is read — not its text, not its HTML, not its files (audit, 30 Nov: its body was stored and shown
+ * as the client's own words, its files listed as the client's). Same rule as quote-trim.ts for inline forwards.
+ */
 export function parseBodies(m: GmailMessage): ParsedBodies {
   let html: string | null = null;
   let text: string | null = null;
@@ -347,6 +353,7 @@ export function parseBodies(m: GmailMessage): ParsedBodies {
   const walk = (p: GmailPart | undefined) => {
     if (!p) return;
     const mime = (p.mimeType ?? "").toLowerCase();
+    if (p !== m.payload && mime.startsWith("message/")) return;
     if (p.parts?.length) {
       for (const c of p.parts) walk(c);
       return;

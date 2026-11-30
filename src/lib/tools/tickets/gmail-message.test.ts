@@ -161,3 +161,28 @@ test("AUDIT 30 Nov: a sender-controlled value can't pose as Google's DMARC/DKIM/
   assert.equal(senderVerified("john@client.com", parseAuth(h("mx.google.com; spf=pass smtp.mailfrom=\"odd local\"@client.com"))), true, "a quoted local part of the client's own domain");
 });
 
+test("AUDIT 30 Nov: an email attached to the client's (forward as attachment) gives neither its body nor its files", () => {
+  const inner = (partId: string) => ({ partId, mimeType: "message/rfc822", filename: "", headers: [{ name: "Content-Type", value: "message/rfc822" }], body: { size: 900 }, parts: [
+    { partId: `${partId}.0`, mimeType: "multipart/mixed", parts: [
+      { partId: `${partId}.0.0`, mimeType: "multipart/alternative", parts: [
+        { partId: `${partId}.0.0.0`, mimeType: "text/plain", body: { data: b64("THIRD PARTY TEXT") } },
+        { partId: `${partId}.0.0.1`, mimeType: "text/html", body: { data: b64("<p>THIRD PARTY HTML</p>") } },
+      ] },
+      { partId: `${partId}.0.1`, mimeType: "application/pdf", filename: "their.pdf", headers: [{ name: "Content-Disposition", value: "attachment" }], body: { attachmentId: "X", size: 10 } },
+    ] },
+  ] });
+  // The client's note is plain text only: the inner HTML must not become the client's HTML.
+  const plainOuter = parseBodies({ id: "1", threadId: "1", payload: { mimeType: "multipart/mixed", parts: [
+    { partId: "0", mimeType: "text/plain", body: { data: b64("See below") } },
+    inner("1"),
+  ] } });
+  assert.deepEqual([plainOuter.text, plainOuter.html, plainOuter.attachments], ["See below", null, []]);
+  // The client's note is HTML only: the inner text must not become the client's text.
+  const htmlOuter = parseBodies({ id: "1", threadId: "1", payload: { mimeType: "multipart/mixed", parts: [
+    { partId: "0", mimeType: "text/html", body: { data: b64("<p>See below</p>") } },
+    inner("1"),
+    { partId: "2", mimeType: "application/pdf", filename: "mine.pdf", headers: [{ name: "Content-Disposition", value: "attachment" }], body: { attachmentId: "M", size: 5 } },
+  ] } });
+  assert.deepEqual([htmlOuter.text, htmlOuter.html], [null, "<p>See below</p>"]);
+  assert.deepEqual(htmlOuter.attachments.map((a) => a.filename), ["mine.pdf"], "only the client's own file");
+});
