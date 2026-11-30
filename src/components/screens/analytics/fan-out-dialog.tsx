@@ -110,6 +110,10 @@ export function FanOutDialog({
                     {t.ok ? `${t.steps} steps · ${fullNumber(t.inboxes)} inboxes` : t.error}
                   </span>
                 </div>
+                {/* Made, but something after it was not done (not cached, not linked to the client): said, in red. */}
+                {t.ok && t.error ? (
+                  <div style={{ marginLeft: 20, color: "var(--red)" }}>{t.error}</div>
+                ) : null}
                 {/* Client fields filled in — or not — for this client's copy (13 Oct). */}
                 {t.note ? (
                   <div data-fan-out-note style={{ marginLeft: 20, color: /not filled|Could not|No inboxes added/.test(t.note) ? "var(--red)" : "var(--muted)" }}>{t.note}</div>
