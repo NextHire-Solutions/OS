@@ -1164,11 +1164,14 @@ export const syncOutcomeAttribution: JobFn = async ({ teamId }): Promise<JobResu
    * from the feed and is untouched by any of this — it simply stops being
    * credited to a campaign we cannot actually prove.
    */
-  const { data: ownerRows } = await sb
-    .from("campaign_clients")
-    .select("campaign_id, client_id");
+  // Paged and checked: a campaign past row 1,000 (or every one, on a read
+  // error) read as "no owner", and its outcomes were stamped client_mismatch
+  // — resolved rows are never revisited, so those closings were lost for good.
+  const ownerRows = await allRows<{ campaign_id: number; client_id: string | null }>("campaign_clients", (from, to) =>
+    sb.from("campaign_clients").select("campaign_id, client_id").order("campaign_id").range(from, to),
+  );
   const campaignOwner = new Map<number, string | null>(
-    (ownerRows ?? []).map((r) => [r.campaign_id, r.client_id]),
+    ownerRows.map((r) => [r.campaign_id, r.client_id]),
   );
 
   const updates: Array<{ id: string; campaignId: number | null; how: string }> = [];

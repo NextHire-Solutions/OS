@@ -15,7 +15,7 @@ const skip = canMock ? false : "needs node --experimental-test-module-mocks --im
 
 const CAP = 1000;
 type Row = Record<string, unknown>;
-const db: Record<string, Row[]> = { teams: [], campaigns: [], clients: [], campaign_clients: [] };
+const db: Record<string, Row[]> = { teams: [], campaigns: [], clients: [], campaign_clients: [], outcome_events: [] };
 const failRead = new Set<string>();
 
 function from(table: string) {
@@ -59,7 +59,8 @@ function from(table: string) {
       return b;
     },
     in: (c: string, vs: unknown[]) => ((q.in = [c, new Set(vs)]), b),
-    order: (c: string) => ((q.order = c), b),
+    order: (c: string) => ((q.order = q.order ?? c), b),
+    limit: () => b,
     range: (a: number, z: number) => ((q.range = [a, z]), b),
     update: (patch: Row) => ((q.update = patch), b),
     upsert: (rows: Row | Row[], opts?: { onConflict?: string }) => {
@@ -78,6 +79,7 @@ function from(table: string) {
 
 let listed: Array<{ id: number; name: string }> = [];
 let syncEntities: (ctx: { teamId: number }) => Promise<{ detail?: Record<string, unknown> }>;
+let syncOutcomeAttribution: (ctx: { teamId: number }) => Promise<unknown>;
 
 test("setup", { skip }, async () => {
   delete process.env.ANALYTICS_PORTAL_BASE_URL;
@@ -87,11 +89,18 @@ test("setup", { skip }, async () => {
   });
   mock.module("@/lib/tools/analytics/emailbison/client.ts", {
     namedExports: {
-      createEmailBisonClient: () => ({ getAllCampaigns: async () => listed }),
+      createEmailBisonClient: () => ({
+        getAllCampaigns: async () => listed,
+        searchLeads: async () => [{ id: 77 }],
+        // The person was first emailed by campaign 1,190 — Acme's, past row 1,000 of campaign_clients.
+        getLeadSentEmails: async () => ({ data: [{ sent_at: "2026-11-01T10:00:00Z", campaign_id: 1190 }] }),
+      }),
       EmailBisonApiError: class extends Error {},
     },
   });
-  syncEntities = (await import("./jobs.ts")).syncEntities as unknown as typeof syncEntities;
+  const jobs = await import("./jobs.ts");
+  syncEntities = jobs.syncEntities as unknown as typeof syncEntities;
+  syncOutcomeAttribution = jobs.syncOutcomeAttribution as unknown as typeof syncOutcomeAttribution;
 });
 
 /** 1,200 campaigns named for "Acme" or "Beta"; #7 and #1,150 pinned by hand to "Hand Pick" (client 3). */
@@ -165,4 +174,16 @@ test("real deletions are still marked", { skip }, async () => {
     [5, 6],
   );
   assert.equal(out.detail?.markedDeleted, 2);
+});
+
+test("attribution: a campaign whose owner row sits past row 1,000 is credited to its client, not thrown out as a mismatch", { skip }, async () => {
+  seed();
+  // Stored in an order where the unpaged read never reached #1,190's owner row.
+  db.campaign_clients.reverse();
+  db.campaign_clients.push(...db.campaign_clients.splice(0, 100));
+  Object.assign(db.campaign_clients.find((r) => r.campaign_id === 1190)!, { client_id: 3 });
+  db.outcome_events = [{ id: "o1", team_id: 2, email: "agent@x.test", source_lead_id: null, resolved_client_id: 3, resolution: null, source_platform: "direct" }];
+  await syncOutcomeAttribution({ teamId: 2 });
+  assert.equal(db.outcome_events[0].resolution, "email");
+  assert.equal(db.outcome_events[0].resolved_campaign_id, 1190);
 });
