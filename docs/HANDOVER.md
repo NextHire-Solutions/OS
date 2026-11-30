@@ -12,6 +12,7 @@ figure will age, the query that produced it is given so you can re-run it.
 |---|---|
 | **0** | [Read this first](#0-read-this-first) — what this project is, in five minutes |
 | **0.0** | [SECURITY — staff pages open without signing in (found 22 October)](#00-security--staff-pages-open-without-signing-in-found-22-october) — fixed on main and on a hotfix branch; deploy the hotfix first when Railway accepts deploys |
+| **0.35** | [Hand-off only for pay-per-lead clients — 30 November](#035-hand-off-only-for-pay-per-lead-clients--30-november) — **LIVE 30 Nov 21:23 UTC (main 2b26f33, Railway 0eef7b92)**; the client: "All introductions for clients who are not on the Pay Per Lead model must always be sent from Nicole"; 16 clients switched off first; intro-sender guard built, NOT deployed
 | **0.34** | [Full audit of every system — 30 November](#034-full-audit-of-every-system--30-november) — **LIVE 30 Nov 18:08 UTC (main 7d4af77, Railway e214d8ee)**: 86 fixes (security, inbox, Tickets, campaigns, money, portal, Client Health, jobs, UI); decisions still open, listed in the section
 | **0.33** | [Claude connector: Tickets — status, assign, snooze, note, reply — 28 November](#033-claude-connector-tickets--status-assign-snooze-note-reply--28-november) — **ALL LIVE 27 Nov**: ticket_update + ticket_note ON 22:11, ticket_reply ON 22:25 after the user's explicit yes; all live-tested on test ticket #43 (removed); latest deploy b96e6ec1 (a2bf4b1)
 | **0.32** | [Claude connector: create a campaign, add agents from the agent database — 28 November](#032-claude-connector-create-a-campaign-add-agents-from-the-agent-database--28-november) — **LIVE 27 Nov** (deploy 98b240ca; actions on via a95e3ff0); live test passed on #1423 (deleted); 10 test leads left in EmailBison, see the section
@@ -244,6 +245,43 @@ links (anyone who found the hole could have copied them), and Railway's
 recommendation to revoke the secrets stored in Railway.
 
 ---
+
+## 0.35 Hand-off only for pay-per-lead clients — 30 November
+
+**The rule (the client, 30 Nov):** "All introductions for clients who are not on the Pay Per Lead model must always be
+sent from Nicole." Eddy, same day: "Intros from Nicole should always go out from Nicole.c@brokerstaffer.com".
+Pay per lead = the client has an `os_usage_billing_settings` row, test or live (the Client Health rule). Today:
+Homebase, Hetherington, Premier (churned) and BrokerStaffer's own record (a test row; its own campaigns hand off to
+Ryan + Eddy — if that test row is ever removed, BrokerStaffer's own hand-offs stop).
+
+**What happened.** Between 17 and 22 Nov older (introduction-model) clients were set Live + automatic on the
+Brokerage hand-off page (Railway logs only go back to 24 Nov, so who set each is not known). Since 18 Nov the page,
+not a Railway list, decided Live (§0.11), and nothing tied Live to pay per lead. 22 agents reached non-pay-per-lead
+clients by Postmark from 20 Nov; each was labelled Introduction by the hand-off (§0.20), so nobody saw that Nicole
+never introduced them (21 of 22: David Kerner, CRA, was introduced by Amy on 20 Nov). Gabriel set the 18 Live
+clients to one click on 25 Nov, to automatic on 30 Nov 16:21 UTC, Keyes off at 20:07, one click again at 20:22.
+
+**Data change, 30 Nov 20:30 UTC (the user's OK):** the 16 non-pay-per-lead clients that were on — Bastion, BHGRE Base
+Camp, ChuckTown, DE Las Vegas, DE New York, FAST, Howe, Jeff Cook, LIV Indy, Momentum, PRG, Properties & Estates,
+RE/MAX Pacific, Rise Tujunga, SERHANT NJ, Toll Group — set off, Practice, one click, through the page's own PUT as
+admin@outreachify.io. Still on: Homebase and BrokerStaffer, both one click (the client: "Homebase is fine as it is").
+
+**Code (LIVE 30 Nov 21:23 UTC, 04850ab + 2b26f33, Railway 0eef7b92):** `deliveryMode` takes `perLead`; a hand-off goes
+live only for a pay-per-lead client — at the decision, the pre-send re-check (read afresh, so a stale "ready" can't go
+on a click), the over-cap release, and the save (409; switching off or to Practice always allowed). Pay per lead
+unreadable → held `read_error` and re-checked, never live. `usage-billing/per-lead-ids.ts`. The page shows the switch
+disabled with "Pay per lead only — introductions go from Nicole" (54 rows on 30 Nov). Proof: 4,367 tests, tsc clean,
+an independent review (its one blocker was this very behaviour change, already true in the data), live checks: overview
+perLead present, 0 non-pay-per-lead clients on, page 1440/390 with writes blocked, logs clean.
+
+**Not deployed — the intro-sender guard** (branch `fix/intros-from-nicole`, c7254ff + 499dabf in ~/wt/os-nicole): an
+email to a non-pay-per-lead client's introduction contacts must go from Nicole, refused in the send core otherwise.
+Held: EmailBison shows Introduce already sends from Nicole, and the review found risks to ordinary sends (a reply-all
+with an unchanged subject from Nicole's team has never run; a client-record read blip refuses replies with extra Cc).
+
+**Trap:** `messages.sender` on an OS-sent intro shows the conversation's CAMPAIGN mailbox (send-reply.ts stores
+`thread.outbound_sender_email` whatever From was). The real sender is EmailBison's `/api/replies/<id>`
+`sender_email_id` (Nicole = 1873). All 15 of Keyes' recent intros went from Nicole.
 
 ## 0.34 Full audit of every system — 30 November
 
