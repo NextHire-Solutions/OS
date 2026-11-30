@@ -21,8 +21,8 @@ import type { ClientStatus } from "./client-status";
 import { portalPeopleByMiId } from "./master-lookup";
 import { listOsClients, type OsClient } from "./os-clients";
 import { osTable } from "./os-db";
-import { portalsFor, type MiPortalRow } from "./people";
-import { clientPortalLinks, linkedRows, type PortalSourceRow } from "./portal-links.ts";
+import { type MiPortalRow } from "./people";
+import { clientPortalLinks, linkedRows, ownPortalRows, type PortalSourceRow } from "./portal-links.ts";
 import { keyOf } from "./roster";
 import { EMPTY_COVERAGE, type Coverage } from "./coverage";
 import { listCoverage } from "./coverage-db";
@@ -395,13 +395,15 @@ async function load(): Promise<MasterClientList> {
     const changes = history?.get(c.id) ?? [];
     const life = lifecycleDates(changes);
 
-    // Master Inbox: every portal the client has, summed (a client can run two markets).
-    const mine = (portals ? portalsFor(c, portals) : []) as (MiPortalRow & { portal_token: string | null })[];
+    // Master Inbox: every portal the client has, summed (a client can run two markets) — its linked row first, then by
+    // name, never another client's linked row (portal-links.ts ownPortalRows).
+    const elsewhere = linkedElsewhere(c.id);
+    const mine = portals ? ownPortalRows({ name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, portals, elsewhere) : [];
     const sum = (k: "team" | "agents" | "dnc") =>
       people && portals ? mine.reduce((n, p) => n + (people.get(p.id)?.[k] ?? 0), 0) : null;
     const introList = mine.map((p) => intros?.get(p.id)).filter(Boolean) as { count: number; lastAt: string | null; notInPortal?: number; candidates?: number }[];
     // The Portal buttons: the NEW portal, for the client's own portals (portal-links.ts, 24 Nov). No token leaves the server.
-    const own = clientPortalLinks({ id: c.id, name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, (portals ?? []) as PortalSourceRow[], linkedElsewhere(c.id));
+    const own = clientPortalLinks({ id: c.id, name: c.name, aliases: c.aliases, miClientId: c.links.masterInbox }, (portals ?? []) as PortalSourceRow[], elsewhere);
 
     // Client Health
     const interval = (str(h?.billing_interval) ?? "biweekly") as BillingInterval;

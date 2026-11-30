@@ -56,6 +56,31 @@ export function clientPortalLinks(
   return { url, links };
 }
 
+/**
+ * The client's Master Inbox rows for its counts (portals, introductions, team, agents, DNC on the master list): its
+ * linked row even after an OS rename (the OS never renames Master Inbox), plus rows by name or spelling that no other
+ * client is linked to. By name alone a renamed client read 0 introductions and 0 agents as facts (audit 23 Nov, M4),
+ * and two clients sharing a spelling both counted one portal.
+ */
+export function ownPortalRows<R extends { id: string; name: string | null }>(
+  client: { name: string; aliases?: string[] | null; miClientId: string | null },
+  rows: R[],
+  linkedElsewhere: ReadonlySet<string>,
+): R[] {
+  const keys = new Set([client.name, ...(client.aliases ?? [])].map((n) => keyOf((n ?? "").trim())).filter(Boolean));
+  const seen = new Set<string>();
+  const out: R[] = [];
+  for (const r of rows) {
+    if (seen.has(r.id)) continue;
+    const main = !!client.miClientId && r.id === client.miClientId;
+    const name = (r.name ?? "").trim();
+    if (!main && (!name || !keys.has(keyOf(name)) || linkedElsewhere.has(r.id))) continue;
+    seen.add(r.id);
+    out.push(r);
+  }
+  return out;
+}
+
 /** Every Master Inbox row some client is linked to, for `linkedElsewhere` (each client's own link is let through). */
 export function linkedRows(clients: { id: string; miClientId: string | null }[]): Map<string, string> {
   const m = new Map<string, string>();
