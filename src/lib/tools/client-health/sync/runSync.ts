@@ -864,6 +864,26 @@ export function interestedByCampaign(rows: CorofyIntro[]): Map<string, number> {
   return out;
 }
 
+type StoredTotals = { total_intros_corofy?: number | null; total_interested_corofy?: number | null };
+
+/**
+ * An EMPTY feed while clients already hold introductions is a failed answer, not every introduction deleted at once
+ * (Nov 2026): the passes below write every client × week from the list, zeros included, so it would wipe the counts
+ * and every billing cycle until the next good run. Introductions are history and never all disappear; refuse instead.
+ */
+export function refuseEmptyFeed(
+  label: string,
+  rows: readonly unknown[],
+  clients: readonly StoredTotals[] | null,
+  column: keyof StoredTotals,
+): void {
+  if (rows.length > 0 || !clients) return;
+  const stored = clients.reduce((n, c) => n + (Number(c[column]) || 0), 0);
+  if (stored > 0) {
+    throw new Error(`Corofy ${label} feed returned no rows while clients hold ${stored}; nothing written`);
+  }
+}
+
 export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> {
   if (!corofyConfigured()) {
     return { ok: true, skipped: true };
@@ -889,7 +909,8 @@ export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> 
     // intros_since_last_billing (see the second pass below).
     const { data: clients } = await sb
       .from('clients')
-      .select('id, name, billing_anchor_date, billing_interval, billing_interval_days, start_date');
+      .select('id, name, billing_anchor_date, billing_interval, billing_interval_days, start_date, total_intros_corofy, total_interested_corofy');
+    refuseEmptyFeed('Introduction', intros, clients as StoredTotals[] | null, 'total_intros_corofy');
     const matchedNormalized = new Set<string>();
     if (clients) {
       for (const c of clients as { id: string; name: string }[]) {
@@ -969,6 +990,7 @@ export async function runCorofy(ctx: RunContext): Promise<SyncResult['corofy']> 
     let interestedTotal = 0;
     try {
       const interestedRows = await listCorofyIntros('Interested');
+      refuseEmptyFeed('Interested', interestedRows, clients as StoredTotals[] | null, 'total_interested_corofy');
       interestedTotal = interestedRows.length;
       const interestedBuckets = bucketByNameWeek(interestedRows, validWeekSet);
       if (clients) {
