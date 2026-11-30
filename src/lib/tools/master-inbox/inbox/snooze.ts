@@ -2,7 +2,8 @@ import { getMasterInboxSupabase } from "@/lib/tools/master-inbox/supabase";
 
 /*
  * Snooze / un-snooze one inbox thread — the inbox's Snooze (threads/snooze POST), moved here unchanged on 25 Nov so the
- * Claude connector's inbox_snooze runs exactly the same code. Snooze: any earlier pending reminder is dismissed, one new
+ * Claude connector's inbox_snooze runs exactly the same code; the inbox screen's own route (threads/[threadId]/snooze)
+ * uses it too since 30 Nov, with the person who snoozed. Snooze: any earlier pending reminder is dismissed, one new
  * pending reminder (with its optional note) is added, and the thread's status becomes "reminder". Un-snooze: the pending
  * reminder is dismissed and the thread goes back to "open". Nothing leaves the OS.
  */
@@ -30,7 +31,7 @@ export async function unsnoozeThread(threadId: string): Promise<SnoozeResult> {
  * (the connector then reported "snoozed until …"). Now nothing changes unless the reminder was written; only then are
  * the earlier pending reminders dismissed and the thread snoozed, and a failure is reported.
  */
-export async function snoozeThread(threadId: string, remindAt: string, note: string | null): Promise<SnoozeResult> {
+export async function snoozeThread(threadId: string, remindAt: string, note: string | null, userId: string | null = null): Promise<SnoozeResult> {
   const thread = await threadOf(threadId);
   if (!thread) return { ok: false, status: 404, error: "Thread not found" };
   const admin = getMasterInboxSupabase();
@@ -39,7 +40,7 @@ export async function snoozeThread(threadId: string, remindAt: string, note: str
     .insert({
       workspace_id: thread.workspace_id,
       thread_id: threadId,
-      user_id: null,
+      user_id: userId,
       remind_at: remindAt,
       note,
       status: "pending",
