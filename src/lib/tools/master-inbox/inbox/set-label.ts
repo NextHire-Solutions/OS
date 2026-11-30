@@ -27,6 +27,14 @@ export type SetLabelResult = { ok: true } | { ok: false; status: number; error: 
 export async function setThreadLabel(threadId: string, labelId: string): Promise<SetLabelResult> {
   const supabase = getMasterInboxSupabase();
 
+  // The thread's own workspace, read BEFORE anything is written (audit, 30 Nov): the assignment's workspace_id used to
+  // be the raw MASTER_INBOX_WORKSPACE_ID ("" when unset — the app also reads COROFY_WORKSPACE_ID, and the connector the
+  // database's), so the upsert could fail AFTER the wipe and leave the conversation with no label at all.
+  const { data: owner, error: ownerErr } = await supabase.from("threads").select("workspace_id").eq("id", threadId).maybeSingle();
+  if (ownerErr) return { ok: false, status: 500, error: ownerErr.message };
+  const threadWorkspaceId = (owner as { workspace_id?: string | null } | null)?.workspace_id ?? null;
+  if (!threadWorkspaceId) return { ok: false, status: 404, error: "Thread not found" };
+
   // Snapshot the prior label name BEFORE we wipe it. Needed to detect
   // "transitioning AWAY from Interested" so we can clear the
   // corresponding interested flag on EmailBison's side — otherwise a
@@ -94,7 +102,7 @@ export async function setThreadLabel(threadId: string, labelId: string): Promise
 
   const { error } = await supabase.from("label_assignments").upsert(
     {
-      workspace_id: process.env.MASTER_INBOX_WORKSPACE_ID ?? "",
+      workspace_id: threadWorkspaceId,
       label_id: labelId,
       target_type: "thread",
       target_id: threadId,
