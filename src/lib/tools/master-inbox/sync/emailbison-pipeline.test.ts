@@ -10,6 +10,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 
 import { configureFakeEnvironment, FakePostgrest } from "../test/fake-postgrest.ts";
+import type { EmailBisonWebhookEnvelope } from "../emailbison/types.ts";
 
 configureFakeEnvironment("MASTER_INBOX_");
 const db = new FakePostgrest();
@@ -52,10 +53,11 @@ const LEAD = { id: 52485, email: "jeff@firstsourcecare.com", first_name: "Jeffre
 const CAMPAIGN = { id: 840, name: "Rise Real Estate Tujunga 1" };
 const INTRO = { id: 2552502, from_email_address: "nicole.c@brokerstaffer.com", from_name: "Nicole Collins", subject: "Intro: Jeffrey & Rise", html_body: "<div>Hey Jeffrey,</div>", text_body: "Hey Jeffrey,", to: [{ address: "jeff@firstsourcecare.com" }], date_received: "2026-10-29T13:10:56.000Z" };
 const REPLY = { id: 2553538, email_subject: "Re: Intro: Jeffrey & Rise", html_body: "<p>Thanks!</p>", text_body: "Thanks!", from_name: "Jeffrey Holland", from_email_address: "jeff@firstsourcecare.com", to: [{ address: "inbox3@outreach.test" }], date_received: "2026-10-29T14:59:06.000Z" };
+// A test fixture: only the fields the pipeline reads, so it is cast to the full webhook type (tsc).
 const envelope = (reply: Record<string, unknown>) => ({
   event: { type: "LEAD_REPLIED", name: "Lead replied", workspace_id: 7, workspace_name: "BrokerStaffer" },
   data: { lead: LEAD, campaign: CAMPAIGN, sender_email: { id: 3, email: "inbox3@outreach.test", name: "Nicole Collins" }, reply },
-});
+}) as unknown as EmailBisonWebhookEnvelope;
 const msg = (ext: string) => db.rows("messages").find((m) => m.external_message_id === ext);
 
 function seed() {
@@ -130,7 +132,7 @@ test("the lead's next reply keeps the phones, emails and Preferred choices staff
   seed();
   const lead = db.rows("leads")[0];
   lead.custom_fields = { phone: "305-555-0100", phones: ["305-555-0100", "305-555-0199"], preferred_phone: "305-555-0199", preferred_email: "jeff.h@gmail.com" };
-  await handleEmailBisonEvent({ ...envelope(REPLY), data: { ...envelope(REPLY).data, lead: { ...LEAD, custom_variables: [{ name: "phone", value: "305-555-0111" }, { name: "office city", value: "Tujunga" }] } } });
+  await handleEmailBisonEvent({ ...envelope(REPLY), data: { ...envelope(REPLY).data, lead: { ...LEAD, custom_variables: [{ name: "phone", value: "305-555-0111" }, { name: "office city", value: "Tujunga" }] } } } as unknown as EmailBisonWebhookEnvelope);
   await settle(() => agentCalls.length > 0);
   assert.deepEqual(db.rows("leads")[0].custom_fields, {
     phone: "305-555-0111", phones: ["305-555-0100", "305-555-0199"], preferred_phone: "305-555-0199", preferred_email: "jeff.h@gmail.com", "office city": "Tujunga",

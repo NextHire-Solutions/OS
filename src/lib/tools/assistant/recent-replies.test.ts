@@ -35,8 +35,8 @@ test("a client's Interested reply from a week ago is found, though 500 newer Int
     { thread_id: "home-2", direction: "inbound", sender: "no@x.com", subject: "Re: hi", body_text: "No thanks", sent_at: "2026-11-21T09:00:00Z" },
   ]);
   const r = await recentRepliesTool({ client: "Homebase", label: "Interested" });
-  assert.ok("replies" in r && r.replies.length === 1, JSON.stringify(r));
-  if (!("replies" in r)) return;
+  assert.ok("replies" in r && r.replies?.length === 1, JSON.stringify(r));
+  if (!("replies" in r) || !r.replies) return;
   assert.equal(r.replies[0].thread_id, "home-1");
 });
 

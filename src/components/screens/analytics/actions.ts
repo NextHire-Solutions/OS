@@ -475,6 +475,8 @@ export interface CopyOutcome {
   error?: string;
   /** A Replace deleted the old steps and then failed to create the new ones. */
   targetLeftEmpty?: boolean;
+  /** The target may now hold the old emails and the new ones, or the new ones despite an error: look before retrying. */
+  checkFirst?: boolean;
   tagsCopied?: number;
 }
 
