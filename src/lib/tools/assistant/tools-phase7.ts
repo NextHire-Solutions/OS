@@ -272,9 +272,11 @@ export async function billingOverviewTool(o: { days?: number } = {}) {
     // The billing calendar (Performance › Billing Calendar): who Stripe charges, by day.
     billingCalendar: acct ? (() => {
       const days = Math.min(30, Math.max(1, Math.round(o.days ?? 14)));
-      const until = new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+      // Eastern days, as the calendar's own dates (etDay): in UTC, today's charges read "due, not charged" from ~7pm ET.
+      const today = easternDay(Date.now());
+      const until = easternDay(Date.now() + days * 86_400_000);
       const rows = acct.upcoming.filter((u) => u.date <= until);
-      return { nextDays: days, charges: rows.length, amount: money(rows.reduce((t, u) => t + u.amount, 0)), entries: rows.map((u) => ({ date: u.date, ...(u.date < new Date().toISOString().slice(0, 10) ? { state: "due — Stripe has not charged it yet" } : {}), client: (u.clientId && all.find((c) => c.id === u.clientId)?.name) || "(not tied to a client)", amount: u.amount, every: u.every })) };
+      return { nextDays: days, charges: rows.length, amount: money(rows.reduce((t, u) => t + u.amount, 0)), entries: rows.map((u) => ({ date: u.date, ...(u.date < today ? { state: "due — Stripe has not charged it yet" } : {}), client: (u.clientId && all.find((c) => c.id === u.clientId)?.name) || "(not tied to a client)", amount: u.amount, every: u.every })) };
     })() : null,
     failedPayments: acct ? all.flatMap((c) => (acct.byClient.get(c.id)?.failedInvoices ?? []).map((i) => ({ client: c.name, invoice: i.number, unpaid: i.amountRemaining, attempts: i.attemptCount, nextTry: i.nextAttempt ? easternDay(i.nextAttempt * 1000) : null }))) : null,
     portalBlocks: await openPortalBlocks().then((b) => b.map((x) => ({ client: all.find((c) => c.id === x.clientId)?.name ?? x.clientId, mode: x.mode === "blocked" ? "blocked" : "dry run (would be blocked)", since: x.since }))).catch(() => []),

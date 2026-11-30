@@ -39,3 +39,23 @@ test("portal_pipeline: Master Inbox unreadable is said, never a pipeline of zero
   const ok = await portalPipelineTool("Homebase");
   assert.ok("total" in ok && ok.total === 1);
 });
+
+test("billing_overview's calendar: a charge due today (Eastern) is not 'due — not charged yet' in the evening", async (t) => {
+  // 30 Nov 2026, 8:30pm in New York = 1 Dec 01:30 UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T01:30:00Z") });
+  upcoming = [
+    { date: "2026-11-29", amount: 100, clientId: "m1", every: "month" },
+    { date: "2026-11-30", amount: 500, clientId: "m1", every: "month" },
+    { date: "2026-12-07", amount: 700, clientId: "m1", every: "month" },
+    { date: "2026-12-08", amount: 900, clientId: "m1", every: "month" },
+  ];
+  mi.seed("os_payment_links", []);
+  const { billingOverviewTool } = await import("./tools-phase7.ts");
+  const r = await billingOverviewTool({ days: 7 });
+  const entries = (r.billingCalendar?.entries ?? []) as Array<{ date: string; state?: string }>;
+  assert.deepEqual(entries.map((e) => [e.date, e.state ?? null]), [
+    ["2026-11-29", "due — Stripe has not charged it yet"],
+    ["2026-11-30", null],
+    ["2026-12-07", null],
+  ], "today's charge is not overdue, and seven days end on 7 Dec (Eastern), not 8 Dec");
+});
