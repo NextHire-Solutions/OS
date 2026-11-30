@@ -52,7 +52,8 @@ test("a switched-off portal: listed as closed, and the single button goes to an 
 });
 
 test("every Portal link on the record and the Clients list is built from the new address, never the old token link", () => {
-  for (const f of ["master-list.ts", "inbox-rows.ts", "campaign-portals.ts", "add-portal.ts"]) {
+  // overview.ts: the (UI-less) /api/workspace/roster still sent every client's login-free token address (audit 30 Nov).
+  for (const f of ["master-list.ts", "inbox-rows.ts", "campaign-portals.ts", "add-portal.ts", "overview.ts"]) {
     const src = readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /publicPortalUrl\(/, `${f}: no old portal address`);
   }
