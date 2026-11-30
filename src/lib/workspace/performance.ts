@@ -3,6 +3,7 @@ import "server-only";
 import { getMasterClientList, type MasterClient } from "@/lib/clients/master-list";
 import { ttlCache } from "@/lib/cache/ttl";
 import { getAccountBilling } from "@/lib/clients/billing-account";
+import { isKnownNonClient } from "@/lib/clients/roster";
 import type { BillingTotals, SubscriptionRow, UnattributedCustomer } from "@/lib/clients/billing-model";
 
 import { performanceFrom, type Performance as MovementPerformance } from "./performance-model";
@@ -117,7 +118,9 @@ async function load(): Promise<Performance> {
    * from "signed in range". Which of the three each client used is counted and
    * said on the page.
    */
-  facts.clients = clients.map((c) => {
+  // A record that is not a client (BrokerStaffer's own, the Demo Portal) is never signed, added or churned — the rule
+  // performanceFrom applies to the month table below, so the RANGE tiles and the table count the same clients.
+  facts.clients = clients.filter((c) => !isKnownNonClient(c.name)).map((c) => {
     const s = stripeSigned.get(c.id);
     const fromStripe = s?.source === "first $1 charge" || s?.source === "first charge" ? day(s.date) : null;
     const entered = day(c.signupDate);
