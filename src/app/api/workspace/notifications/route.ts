@@ -27,6 +27,16 @@ const NAMED_PEOPLE_KINDS: readonly string[] = [...LEAD_CAP_BELL_KINDS, ...PAYMEN
 
 const slot = globalThis as unknown as { __osBillingWatchAt?: number };
 
+/*
+ * The bell's run of the billing watch obeys the scheduler's own rules (audit J6): never with OS_BILLING_WATCH_ENABLED=0,
+ * never in a process with background work off (OS_BACKGROUND_DISABLED=1, a local server on the live data), and on
+ * Railway only — it writes os_notifications and, with blocking on, pauses and lifts client portals.
+ */
+const watchAllowed = (): boolean =>
+  process.env.OS_BILLING_WATCH_ENABLED !== "0" &&
+  process.env.OS_BACKGROUND_DISABLED !== "1" &&
+  !!(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT);
+
 async function who(request: Request): Promise<{ me: string; capsOnly: boolean } | NextResponse> {
   const s = await verifySso(process.env.AUTH_SECRET ?? "", readSsoCookie(request.headers.get("cookie")));
   if (!s?.email) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -40,7 +50,7 @@ export async function GET(request: Request) {
   const person = await who(request);
   if (person instanceof NextResponse) return person;
   const { me, capsOnly } = person;
-  if (!capsOnly && Date.now() - (slot.__osBillingWatchAt ?? 0) > 5 * 60_000) {
+  if (!capsOnly && watchAllowed() && Date.now() - (slot.__osBillingWatchAt ?? 0) > 5 * 60_000) {
     slot.__osBillingWatchAt = Date.now();
     void runBillingWatch().catch((e) => console.error("[notifications] billing watch", e));
   }
