@@ -87,6 +87,9 @@ export interface OsClientKeys {
   links: Partial<Record<LinkTool, string | null>>;
 }
 
+/** The master list could not be read: a report built on it would read "0 clients, all accounted for". */
+const OS_UNREADABLE = "The master client list (os_clients) could not be read, so this check could not run.";
+
 async function readOsClients(): Promise<{ rows: OsClientKeys[]; unreadable: boolean }> {
   try {
     const { data, error } = await getMasterInboxSupabase()
@@ -315,6 +318,7 @@ export async function gatherCoverageReport(): Promise<CoverageReport> {
     }),
     readExceptions(),
   ]);
+  if (osRows.unreadable) throw new Error(OS_UNREADABLE);
 
   const unreadable: CoverageTool[] = [];
   if (health.unreadable) unreadable.push("client_health");
@@ -379,6 +383,8 @@ export async function gatherLinkReport(): Promise<LinkReport> {
       });
     }),
   ]);
+
+  if (osRows.unreadable) throw new Error(OS_UNREADABLE);
 
   const asRows = (r: SourceRead): ToolRows => ({
     byId: r.byId, idByName: r.idByName, unreadable: r.unreadable,
@@ -565,6 +571,7 @@ export async function gatherCountReport(): Promise<CountReport> {
     }),
     readExceptions(),
   ]);
+  if (osRows.unreadable) throw new Error(OS_UNREADABLE);
 
   /** normalised spelling -> master client id, covering the name and every alias. */
   const byKey = new Map<string, string>();
