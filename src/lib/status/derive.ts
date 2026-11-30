@@ -64,7 +64,8 @@ export function aggregate(states: HealthState[]): {
     };
   }
   if (up) {
-    return { state: "up", headline: "All systems operational", breakdown };
+    // All up: "4 tools", not "4 operational" — the headline has already said they are (Home read "All systems operational · 4 operational").
+    return { state: "up", headline: "All systems operational", breakdown: up === states.length ? `${up} tool${up === 1 ? "" : "s"}` : breakdown };
   }
   return { state: "unknown", headline: "Status unavailable", breakdown };
 }
