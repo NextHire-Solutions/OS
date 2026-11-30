@@ -315,8 +315,9 @@ export const interestedLeads: LeadSourceFn = async (osClientId, periodStart, per
     .filter((t) => portals.has(s(t.client_id)) && s(t.status) !== "trash");
   if (!threads.length) return [];
 
-  // 4. Corrected by a person to a 'no' label: not billed.
-  const { data: labelRows, error: lErr } = await mi.from("labels").select("id, name");
+  // 4. Corrected by a person to a 'no' label: not billed. Only those labels are read: every workspace's labels together
+  //    pass 1,000 rows, and a 'no' label cut off the answer would bill a lead a person corrected.
+  const { data: labelRows, error: lErr } = await mi.from("labels").select("id, name").in("name", [...CORRECTION_LABELS]);
   if (lErr) throw new Error(`labels: ${lErr.message}`);
   const labelName = new Map(((labelRows ?? []) as Row[]).map((l) => [s(l.id), s(l.name)]));
   const corrected = new Set(
