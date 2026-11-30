@@ -68,6 +68,9 @@ export function trimEmail(html: string | null, text: string | null): { html: str
   }
   if (ownHtml) {
     const own = trimText(fromHtml ?? "");
+    // Cut at a later marker, the HTML kept still shows an earlier quote (audit, 30 Nov: "On … wrote:" in a plain div
+    // around our reply, then a nested gmail_quote): the HTML is dropped, its trimmed text kept.
+    if (own.trimmed) return { html: null, text: own.text || null, trimmed: true };
     return { html: ownHtml, text: (htmlCut ? own.text : t.text) || own.text || null, trimmed: htmlCut || t.trimmed || own.trimmed };
   }
   return { html: null, text: t.text || null, trimmed: t.trimmed };

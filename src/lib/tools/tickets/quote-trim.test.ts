@@ -45,3 +45,12 @@ test("an email with no quote is kept whole and not marked trimmed", () => {
   assert.deepEqual([r.html, r.trimmed], ["<p>Hello <b>team</b></p>", false]);
   assert.deepEqual(trimText("> a quote at the top\nthen my words"), { text: "> a quote at the top\nthen my words", trimmed: false });
 });
+
+test("AUDIT 30 Nov: HTML cut at a later (nested) marker that still shows an earlier quote is dropped", () => {
+  const html = `<div>Mine</div><div>On Mon, Nov 17, 2026 at 9:00 AM Amy &lt;amy@brokerstaffer.com&gt; wrote:</div><blockquote><div>${SECRET}</div><div class="gmail_quote">older</div></blockquote>`;
+  const r = trimEmail(html, null);
+  assert.equal(r.html, null, "never HTML that still holds our reply");
+  assert.equal(r.text, "Mine");
+  assert.equal(r.trimmed, true);
+  assert.ok(!JSON.stringify(r).includes(SECRET));
+});
