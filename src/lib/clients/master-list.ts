@@ -256,17 +256,27 @@ export function laterDay(entered: string | null | undefined, recorded: string | 
   return entered.slice(0, 10) > recorded.slice(0, 10) ? entered : recorded;
 }
 
-async function readHistory(): Promise<Map<string, StatusChange[]>> {
-  const { data, error } = await osTable("os_client_status_history")
-    .select("os_client_id, from_status, to_status, changed_at")
-    .order("changed_at", { ascending: true })
-    .limit(10000);
-  if (error) throw new Error(error.message);
+export async function readHistory(): Promise<Map<string, StatusChange[]>> {
   const out = new Map<string, StatusChange[]>();
-  for (const r of (data ?? []) as unknown as { os_client_id: string; from_status: string | null; to_status: string; changed_at: string }[]) {
-    const list = out.get(r.os_client_id) ?? [];
-    list.push({ from: r.from_status, to: r.to_status, at: r.changed_at });
-    out.set(r.os_client_id, list);
+  /*
+   * Paged, oldest first, by (changed_at, id): the server answers at most 1,000 rows a request whatever `.limit` asks,
+   * and oldest-first those it dropped were the NEWEST changes — statusSince and the pause, churn and reactivation
+   * dates would have gone stale once the history passed 1,000 rows.
+   */
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await osTable("os_client_status_history")
+      .select("id, os_client_id, from_status, to_status, changed_at")
+      .order("changed_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as unknown as { os_client_id: string; from_status: string | null; to_status: string; changed_at: string }[];
+    for (const r of rows) {
+      const list = out.get(r.os_client_id) ?? [];
+      list.push({ from: r.from_status, to: r.to_status, at: r.changed_at });
+      out.set(r.os_client_id, list);
+    }
+    if (rows.length < 1000) break;
   }
   return out;
 }
