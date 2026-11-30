@@ -3,6 +3,7 @@ import "server-only";
 import { pauseCampaigns } from "./analytics-direct";
 import { getAnalyticsSupabase } from "@/lib/tools/analytics/supabase";
 import { optionalEnv } from "@/lib/env";
+import { osTable } from "./os-db";
 import { keyOf } from "./roster";
 
 /*
@@ -44,8 +45,11 @@ import { keyOf } from "./roster";
  * contract between the two copies.
  *
  * EVERY PORTAL'S CAMPAIGNS. The client's Analytics rows are resolved through
- * its name AND its aliases -- a client working two markets has two Analytics
- * rows, and pausing only the linked one would leave the other market sending.
+ * its stored link AND its name AND its aliases -- a client working two markets
+ * has two Analytics rows, and pausing only the linked one would leave the other
+ * market sending. By name alone, a client renamed in the OS paused nothing and
+ * reported "no campaigns" (audit, 23 Nov); a row linked to ANOTHER client is
+ * never paused for this one.
  */
 
 /** Mirrors Analytics' canApply("pause", status). Keep in step. */
@@ -144,23 +148,50 @@ export interface PauseResult {
   error?: string;
 }
 
-/** Every Analytics client row this client is known by — name and aliases. */
-async function analyticsRowIdsFor(client: {
+/**
+ * The client as the pause needs it. `id` and `anClientId` are the OS record's own id and its stored Analytics link
+ * (os_clients.an_client_id): with them, the linked row is always the client's (a rename in the OS changes no
+ * Analytics name), and a row another client is linked to is never this one's, whatever its name.
+ */
+export interface PauseClient {
+  id?: string;
   name: string;
   aliases?: string[] | null;
-}): Promise<string[]> {
+  anClientId?: string | null;
+}
+
+/** Analytics rows another OS client is linked to (os_clients.an_client_id), for `analyticsRowIdsFor`. */
+async function linkedToOtherClients(osClientId: string): Promise<Set<string>> {
+  const { data, error } = await osTable("os_clients").select("id, an_client_id");
+  if (error) throw new Error(`os_clients: ${error.message}`);
+  return new Set(
+    ((data ?? []) as unknown as { id: string; an_client_id: string | null }[])
+      .filter((r) => r.an_client_id && r.id !== osClientId)
+      .map((r) => String(r.an_client_id)),
+  );
+}
+
+/**
+ * Every Analytics client row this client is known by: its own link, plus rows carrying its name or an alias (a
+ * second market's row) — never a row linked to another client (mi-status-mirror.ts analyticsSecondRows' rule).
+ * Without `id` (callers that pass the link separately as extra ids): by name and alias, as before.
+ */
+async function analyticsRowIdsFor(client: PauseClient): Promise<string[]> {
   const db = getAnalyticsSupabase();
-  const { data, error } = await db.from("clients").select("id, name").limit(1000);
+  const [{ data, error }, others] = await Promise.all([
+    db.from("clients").select("id, name").limit(1000),
+    client.id ? linkedToOtherClients(client.id) : Promise.resolve(new Set<string>()),
+  ]);
   if (error) throw new Error(error.message);
   const keys = new Set(
     [client.name, ...(client.aliases ?? [])]
       .map((n) => keyOf((n ?? "").trim()))
       .filter(Boolean),
   );
-  const ids: string[] = [];
+  const ids: string[] = client.anClientId ? [String(client.anClientId)] : [];
   for (const row of (data ?? []) as { id: string; name: string }[]) {
     const k = keyOf((row.name ?? "").trim());
-    if (k && keys.has(k) && !ids.includes(row.id)) ids.push(row.id);
+    if (k && keys.has(k) && !others.has(String(row.id)) && !ids.includes(row.id)) ids.push(row.id);
   }
   return ids;
 }
@@ -248,7 +279,9 @@ async function campaignsFor(clientIds: string[], { strict = false }: { strict?: 
  * Agents / DNC clean-up (campaign-lists/), which removes people from them.
  */
 export async function campaignsOfClient(client: { name: string; aliases?: string[] | null }, extraAnalyticsIds: readonly string[] = []): Promise<CampaignRow[]> {
-  return campaignsFor([...new Set([...(await analyticsRowIdsFor(client)), ...extraAnalyticsIds])], { strict: true });
+  // Name and aliases only (an OwnerClient also carries an `id`): these callers' reading is unchanged by the pause's rule.
+  const byName = await analyticsRowIdsFor({ name: client.name, aliases: client.aliases });
+  return campaignsFor([...new Set([...byName, ...extraAnalyticsIds])], { strict: true });
 }
 
 /**
@@ -257,7 +290,8 @@ export async function campaignsOfClient(client: { name: string; aliases?: string
  * is made only then — prospect-sync), where a campaign missed would mean a second, unwanted one.
  */
 export async function allCampaignsOfClient(client: { name: string; aliases?: string[] | null }, extraAnalyticsIds: readonly string[] = []): Promise<CampaignRow[]> {
-  return campaignsFor([...new Set([...(await analyticsRowIdsFor(client)), ...extraAnalyticsIds])], { strict: false });
+  const byName = await analyticsRowIdsFor({ name: client.name, aliases: client.aliases });
+  return campaignsFor([...new Set([...byName, ...extraAnalyticsIds])], { strict: false });
 }
 
 /**
@@ -267,7 +301,7 @@ export async function allCampaignsOfClient(client: { name: string; aliases?: str
  * against production before it was ever allowed to act.
  */
 export async function pauseCampaignsForClient(
-  client: { name: string; aliases?: string[] | null },
+  client: PauseClient,
   { apply }: { apply: boolean },
 ): Promise<PauseResult> {
   const none: PauseResult = {
