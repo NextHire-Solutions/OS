@@ -235,6 +235,7 @@ test("the switch on, another client with no pay per lead: never held, however ma
   for (const n of ["Una", "Vic", "Wes"]) agent(n, 10, { portal: OTHER_PORTAL, campaign: OTHER_CAMPAIGN });
   // Nicole's mailbox, as the relay would find it: the conversation is then decided as an introduction from her.
   const nicole = { email: "nicole.c@brokerstaffer.com", channelId: "chan-nicole", name: "Nicole Collins", problem: null };
+  db.seed("channels", [{ id: "chan-nicole", workspace_id: WS, provider: "emailbison", status: "connected", emailbison_sender_email_id: "1873", emailbison_team_id: 2 }]);
   const r = await relay.sweepBrokerageRelay(NOW, { ...deps(CAPS_ON), introSender: async () => nicole });
   // A client not on pay per lead gets an introduction from Nicole (1 Dec), never held over a cap: practised here, as
   // its server switch (OS_AUTO_INTRO_LIVE_SEND) is off.

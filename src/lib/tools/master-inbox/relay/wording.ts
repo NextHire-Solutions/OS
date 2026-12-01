@@ -81,7 +81,8 @@ export const REASON_TEXT: Record<string, string> = {
   team_replied: "Someone replied to the agent after their message, so it was left to the team — introduce by hand if it should go.",
   later_reply_intro: "Later replies aren't forwarded for clients introduced by Nicole — they are copied on the conversation.",
   intro_send_failed: "EmailBison refused it — nothing was sent.",
-  intro_send_unknown: "EmailBison's answer did not come back, so it may have been sent — check the conversation before sending again.",
+  intro_send_unknown: "EmailBison's answer did not come back, so it may have been sent — check Nicole's sent mail in EmailBison before introducing again.",
+  intro_too_old: "Marked Interested more than two days ago, so it wasn't sent by itself — introduce by hand if it should go.",
 };
 
 /** A send with no answer recorded after this long is reported as such (the record is never retried by itself). */
@@ -188,7 +189,7 @@ function introLine(r: RelayRecordView, today?: string | null): { tone: LineTone;
       const since = Date.parse(r.decidedAt ?? "");
       const now = Date.parse(today ?? "");
       if (Number.isFinite(since) && Number.isFinite(now) && now - since > SENDING_STUCK_MS) {
-        return { tone: "problem", text: `Introducing to ${who}${at(r.decidedAt)} — no answer was recorded. Check the conversation; it is never sent again by itself.` };
+        return { tone: "problem", text: `Introducing to ${who}${at(r.decidedAt)} — no answer was recorded. Check Nicole's sent mail in EmailBison; it is never sent again by itself.` };
       }
       return { tone: "waiting", text: `Introducing to ${who}…` };
     }

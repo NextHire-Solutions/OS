@@ -571,7 +571,8 @@ function BrokerageLine({ row, liveGlobally: liveBy, serverList }: { row: Brokera
       </td>
       <td>
         {/* A brokerage becoming able to send for real (switched on and set to Live) while sending is live: two clicks. */}
-        {enabled && sends === "live" && !(row.relay.enabled && savedSends === "live") && liveGlobally ? (
+        {/* An introduction client asks twice even while the server switch is off: once it is set, every Live client sends. */}
+        {enabled && sends === "live" && !(row.relay.enabled && savedSends === "live") && (liveGlobally || intro) ? (
           /*
            * "Confirm", short (18 Nov): the sentence this used to show grew a
            * 393px button in this column, cut off at the list's edge, so the
@@ -582,7 +583,7 @@ function BrokerageLine({ row, liveGlobally: liveBy, serverList }: { row: Brokera
             label="Save"
             armedLabel="Confirm"
             title={intro
-              ? `Click Save, then Confirm: ${row.name}'s next introductions are sent from Nicole for real (one click: when someone presses Send introduction).`
+              ? `Click Save, then Confirm: ${row.name}'s introductions are sent from Nicole for real${liveGlobally ? "" : " as soon as the server switch (OS_AUTO_INTRO_LIVE_SEND) is on"} (one click: when someone presses Send introduction).`
               : `Click Save, then Confirm: ${row.name}'s next hand-offs are sent for real (one click: when someone presses Send to brokerage).`}
             onConfirm={save}
             disabled={!dirty || busy}

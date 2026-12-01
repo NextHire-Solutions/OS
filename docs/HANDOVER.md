@@ -12,6 +12,7 @@ figure will age, the query that produced it is given so you can re-run it.
 |---|---|
 | **0** | [Read this first](#0-read-this-first) — what this project is, in five minutes |
 | **0.0** | [SECURITY — staff pages open without signing in (found 22 October)](#00-security--staff-pages-open-without-signing-in-found-22-october) — fixed on main and on a hotfix branch; deploy the hotfix first when Railway accepts deploys |
+| **0.36** | [Automatic introductions from Nicole — 1 December](#036-automatic-introductions-from-nicole--1-december) — **BUILT, NOT DEPLOYED (branch feat/auto-intro-nicole)**; the client: "We need automatic introductions for all non-Pay Per Lead clients to always be sent from Nicole. Homebase should remain as it is."; its own server switch OS_AUTO_INTRO_LIVE_SEND (unset = practice)
 | **0.35** | [Hand-off only for pay-per-lead clients — 30 November](#035-hand-off-only-for-pay-per-lead-clients--30-november) — **LIVE 30 Nov 21:23 UTC (main 2b26f33, Railway 0eef7b92)**; the client: "All introductions for clients who are not on the Pay Per Lead model must always be sent from Nicole"; 16 clients switched off first; intro-sender guard built, NOT deployed
 | **0.34** | [Full audit of every system — 30 November](#034-full-audit-of-every-system--30-november) — **LIVE 30 Nov 18:08 UTC (main 7d4af77, Railway e214d8ee)**: 86 fixes (security, inbox, Tickets, campaigns, money, portal, Client Health, jobs, UI); decisions still open, listed in the section
 | **0.33** | [Claude connector: Tickets — status, assign, snooze, note, reply — 28 November](#033-claude-connector-tickets--status-assign-snooze-note-reply--28-november) — **ALL LIVE 27 Nov**: ticket_update + ticket_note ON 22:11, ticket_reply ON 22:25 after the user's explicit yes; all live-tested on test ticket #43 (removed); latest deploy b96e6ec1 (a2bf4b1)
@@ -245,6 +246,75 @@ links (anyone who found the hole could have copied them), and Railway's
 recommendation to revoke the secrets stored in Railway.
 
 ---
+
+## 0.36 Automatic introductions from Nicole — 1 December
+
+**The ask (the client, 1 Dec):** "We need automatic introductions for all non-Pay Per Lead clients to always be sent
+from Nicole. Homebase should remain as it is." (After §0.35 the hand-off page could only be switched on for pay per
+lead, and the hand-off never sends from Nicole.)
+
+**What it does.** The Brokerage hand-off sweep (relay.ts, once a minute, on the Interested / Meetings Booked label) now
+sends one of two things, by billing — never a setting: **pay per lead** (an `os_usage_billing_settings` row) gets the
+hand-off exactly as before (Postmark, the agent's reply; Homebase unchanged); **every other client** gets the
+**introduction from Nicole**: the Introduce button's own email (`relay/introduction.ts` `planIntroduction` — the
+client's wording for the lead's territory and market, the phone/brokerage sentence rewritten when missing, the client's
+own subject or "Intro: {first} & {brokerage}", signed by Nicole), sent **From Nicole's mailbox** (intro-sender.ts,
+EmailBison sender 1873) through the composer's own send core (`sendOutboundReply`, `relay/intro-transport.ts`), To the
+address the agent wrote from, Cc the standing copy (nicole.c@) then the client's introduction contacts for that
+territory. Afterwards the conversation is labelled Introduction (as a press of Introduce is: Pipeline entry, Slack,
+Follow Up Boss, text). Pinned by tests that run the composer's own HTML and Cc functions: byte-identical to a press.
+Not copied (deliberate): whoever the agent copied on their reply.
+
+**Locks, all needed for a real send:** the server switch **`OS_AUTO_INTRO_LIVE_SEND=1`** on Railway `os` (exactly "1";
+checked at the decision and again in the transport — the hand-off's OS_BROKERAGE_RELAY_LIVE_SEND does NOT open it);
+the hand-off on, practice off (as today); the client switched on AND set Live on the page (two-click Confirm); Automatic
+(or one click: a person presses **Send introduction** on the conversation); client active, not billing-blocked.
+Without the server switch a Live client is practised, detail "introductions from Nicole aren't switched on on the server
+yet", and View email shows the exact email.
+
+**Held or skipped instead of sent (strip + Recent hand-offs say why):** Nicole's mailbox can't send on that platform
+(`no_intro_sender` — never another mailbox; Instantly has no live Nicole mailbox); a gap a person would fix
+(`intro_incomplete`: no first name, a `{{field}}` that would go out as braces, FAST-style wording with no phone);
+nobody at the client with an email (`no_recipients`); no introduction set up (`no_intro_details`); someone already
+answered the agent after their reply (`team_replied`); plus every hand-off check (still Interested, DNC, their agent or
+staff, already introduced / in their Pipeline, stale, auto-reply, opt-out, hourly cap, once per agent per client).
+Right before the send it looks at the conversation once more (Introduction label, label gone, stop label, a reply from
+us). Pay per lead unreadable → held `read_error` (which of the two can't be known). Later replies are never forwarded
+for these clients (`later_reply_intro`: the client is on the thread). EmailBison 4xx / refused before EmailBison →
+`send_failed`, slot freed, Try again; no answer / 5xx / thrown → `send_unknown`, never sent again by itself.
+
+**Other changes:** the page lets any client be switched on again (§0.35's save refusal removed); each row says
+"Gets: introduction from Nicole" or "Gets: hand-off (pay per lead)"; Receives / After the hand-off are fixed for
+introductions; "This server" shows both switches. The Introduce button refuses once an automatic introduction went
+(intro-macro route reads `os_brokerage_relays`; unreadable → button works). A stored record is an introduction when its
+`from_address` is not on leads.brokerstaffer.com (`relay/delivery.ts` `storedDelivery`) — no migration. The relay now
+also reads `leads.company, title, custom_fields` and `os_clients.intro_subject` (0048, run 5 Nov). Records made before
+the deploy keep what they were (practice is final), so Interested replies from 30 Nov to the deploy are NOT sent
+automatically: introduce those by hand. No backfill (the sweep only looks at labels from the last 30 minutes).
+
+**Proof (before deploy):** 4,419 tests (6 deliberate breaks caught: no-mailbox fallback, transport env gate, decision
+env gate, team-replied, last look, everyone via Postmark); tsc clean; local production build against live data with every
+write refused: page 1440/1100/390 clean, View email for an introduction rendered; a read-only preview over 21 days of
+real Interested replies: 5 would send (Howe, Jeff Cook ×2, LIV Indy, ChuckTown), FAST held (no phone), one skipped
+(team replied). Found while previewing (the Introduce button does the same today, left for the client): Jeff Cook's
+saved wording names Lance, Stan and Stewart while a Charlotte lead is copied to Alma only; Howe's wording names Ophelia
+while Ophelia, Brandon and Jeff Trynor are copied.
+
+**After the independent review (no blockers; fixed before deploy):** the composer refuses an introduction at Send once
+Nicole's automatic one went (asks the intro-macro route afresh; `autoIntroduced` flag), so a composer opened earlier
+can't send a second; a "sending" record with no answer for 10 minutes no longer keeps Introduce off; Nicole's channel
+must carry its EmailBison sender id and team (send-reply.ts would otherwise fall back to the campaign mailbox's) — held
+`no_intro_sender`; the mailbox lookup is strict in the relay (a failed read is `read_error`, retried, not "not
+connected"); an introduction isn't sent by itself more than 48 hours after the label (`intro_too_old`); setting an
+introduction client Live always asks twice, even while the server switch is off; the unknown-outcome wording points at
+Nicole's sent mail in EmailBison (no messages row is written then). Not covered: the standalone Master Inbox's Introduce
+button (staff use the OS). Before setting the switch, list every non-pay-per-lead client that is on + Live (+ automatic,
+directly or through the global mode): each starts sending at once.
+
+**Going live (the user's word at each step):** deploy (nothing changes: the switch is unset and every non-pay-per-lead
+client is off); switch the clients on, Live + Automatic, on the page (the client said all except Homebase) — they
+practise; review one or two in View email; set `OS_AUTO_INTRO_LIVE_SEND=1` on Railway `os`; watch the first real one
+(EmailBison `/api/replies/<id>` sender_email_id 1873; Railway logs `[auto-intro] SENT`).
 
 ## 0.35 Hand-off only for pay-per-lead clients — 30 November
 

@@ -7,7 +7,7 @@ import { createAdminSupabase } from "@/lib/supabase/admin";
 import { introSenderFor } from "@/lib/tools/master-inbox/inbox/intro-sender";
 import { directHandoffReason } from "@/lib/tools/master-inbox/relay/settings";
 import { storedDelivery } from "@/lib/tools/master-inbox/relay/delivery";
-import { stamp } from "@/lib/tools/master-inbox/relay/wording";
+import { SENDING_STUCK_MS, stamp } from "@/lib/tools/master-inbox/relay/wording";
 import {
   INTRO_ROW_COLUMNS,
   INTRO_SUBJECT_COLUMN,
@@ -38,7 +38,13 @@ import {
 
 export const dynamic = "force-dynamic";
 
-type Unavailable = { available: false; reason: string; clientName?: string };
+type Unavailable = {
+  available: false;
+  reason: string;
+  clientName?: string;
+  /** Nicole's automatic introduction went (or is going) on this conversation: the composer refuses a second at Send. */
+  autoIntroduced?: true;
+};
 type Available = {
   available: true;
   clientName: string;
@@ -105,11 +111,16 @@ export async function GET(
       .eq("thread_id", threadId)
       .in("status", ["sending", "sent", "bounced"])
       .limit(5);
-    const went = ((auto ?? []) as Array<Record<string, unknown>>).find((r) => storedDelivery(r.from_address) === "introduction");
+    // A send with no answer for ten minutes is never finished by itself (the conversation's line says to check
+    // EmailBison): it doesn't keep the button off for good.
+    const stuck = (r: Record<string, unknown>) =>
+      r.status === "sending" && Date.now() - Date.parse(String(r.decided_at ?? "")) > SENDING_STUCK_MS;
+    const went = ((auto ?? []) as Array<Record<string, unknown>>).find((r) => storedDelivery(r.from_address) === "introduction" && !stuck(r));
     if (went) {
       const when = stamp((went.sent_at as string | null) ?? (went.decided_at as string | null), new Date().toISOString());
       return NextResponse.json<Unavailable>({
         available: false,
+        autoIntroduced: true,
         reason: went.status === "sending"
           ? "Nicole's automatic introduction is being sent on this conversation right now."
           : `Nicole's automatic introduction already went on this conversation${when ? ` at ${when}` : ""}.`,

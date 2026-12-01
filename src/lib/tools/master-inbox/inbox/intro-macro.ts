@@ -469,10 +469,10 @@ export const INTRO_ROW_COLUMNS =
 
 /**
  * The client's own subject, read beside INTRO_ROW_COLUMNS and deliberately not
- * in it: the relay's sweep reads that list too, needs no subject, and treats a
- * failed read as a hard stop, so a column it asks for before its migration has
- * run would stop live hand-offs. The readers that do want this one go through
- * rosterRowForPortal, which drops a column that does not exist yet.
+ * in it: a column added to that list before its migration has run would stop the
+ * relay's sweep (a failed read is a hard stop). Migration 0048 has run (5 Nov), and
+ * the relay reads this column itself since 1 Dec for the automatic introduction;
+ * rosterRowForPortal drops it where it does not exist yet.
  */
 export const INTRO_SUBJECT_COLUMN = "intro_subject";
 

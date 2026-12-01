@@ -83,12 +83,19 @@ export function pickIntroChannel(rows: ChannelRow[], provider: string | null, em
   };
 }
 
-export async function introSenderFor(admin: SupabaseClient, workspaceId: string, provider: string | null): Promise<IntroSender> {
+export async function introSenderFor(
+  admin: SupabaseClient,
+  workspaceId: string,
+  provider: string | null,
+  /** The automatic introduction (relay): a read that fails throws, so it is retried rather than taken as "not connected". */
+  opts: { strict?: boolean } = {},
+): Promise<IntroSender> {
   const email = introSenderEmail();
-  const { data } = await admin
+  const { data, error } = await admin
     .from("channels")
     .select("id, provider, status, display_name, instantly_account_id, external_account_id")
     .eq("workspace_id", workspaceId)
     .or(`instantly_account_id.ilike.${email},external_account_id.ilike.${email},display_name.ilike.${email}`);
+  if (error && opts.strict) throw new Error(`channels: ${error.message}`);
   return pickIntroChannel((data ?? []) as ChannelRow[], provider, email);
 }

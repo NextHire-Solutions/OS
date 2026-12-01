@@ -2057,10 +2057,12 @@ const introDeps = (env: Env = {}) => ({
   },
 });
 /** Jeff on pay per lead (the hand-off); Wagner not, switched on and Live (Nicole's introduction). */
+const NICOLE_CHANNEL = { id: "chan-nicole", workspace_id: WS, provider: "emailbison", status: "connected", display_name: "Nicole Collins", external_account_id: "nicole.c@brokerstaffer.com", emailbison_sender_email_id: "1873", emailbison_team_id: 2 };
 function seedIntro(settings: Row = {}, wagRelay: Row = { enabled: true, live: true }) {
   seed({ practice_mode: false, ...settings }, { enabled: true });
   relayOfClient(C.wag).relay_settings = wagRelay;
   notPerLead(C.wag);
+  db.seed("channels", [{ ...NICOLE_CHANNEL }]);
   introSent.length = 0;
   introAnswer = { ok: true, messageId: "9001" };
   senderAnswer = NICOLE;
@@ -2324,6 +2326,69 @@ test("INTRODUCTION: a later reply is never forwarded for a client introduced by 
   assert.deepEqual([later!.status, later!.reason], ["skipped", "later_reply_intro"]);
   assert.equal(introSent.length, 1);
   assert.equal(handed.length, 0);
+});
+
+test("INTRODUCTION: Nicole's mailbox as the send will use it — no EmailBison sender or team on file, disconnected, or gone: held, never sent (the send would fall back to the campaign mailbox)", async () => {
+  for (const [what, patch, detail] of [
+    ["no sender id", { emailbison_sender_email_id: null }, /no sender or team on file/],
+    ["no team", { emailbison_team_id: null }, /no sender or team on file/],
+    ["disconnected", { status: "disconnected" }, /disconnected/],
+  ] as const) {
+    seedIntro();
+    db.seed("channels", [{ ...NICOLE_CHANNEL, ...patch }]);
+    const wag = wagConversation();
+    label(L.interested, wag.thread.id);
+    await relay.sweepBrokerageRelay(NOW, introDeps(INTRO_LIVE));
+    const w = recordFor(wag.thread.id);
+    assert.deepEqual([w.status, w.reason], ["held", "no_intro_sender"], what);
+    assert.match(String(w.detail), detail, what);
+  }
+  seedIntro();
+  db.seed("channels", []);
+  const gone = wagConversation();
+  label(L.interested, gone.thread.id);
+  await relay.sweepBrokerageRelay(NOW, introDeps(INTRO_LIVE));
+  assert.match(String(recordFor(gone.thread.id).detail), /no longer in the workspace/);
+  assert.equal(introSent.length, 0);
+});
+
+test("INTRODUCTION: Nicole's mailbox can't be read — held read_error and checked again (not 'not connected'), then it goes", async () => {
+  seedIntro();
+  const wag = wagConversation();
+  label(L.interested, wag.thread.id);
+  // The real lookup (no introSender given), its read failing.
+  db.failWhen = ({ table }) => table === "channels";
+  await relay.sweepBrokerageRelay(NOW, { ...deps(INTRO_LIVE), introTransport });
+  db.failWhen = null;
+  const held = recordFor(wag.thread.id);
+  assert.deepEqual([held.status, held.reason], ["held", "read_error"]);
+  assert.equal(introSent.length, 0);
+  await relay.sweepBrokerageRelay(new Date(NOW.getTime() + 6 * 60_000), { ...deps(INTRO_LIVE), introTransport });
+  assert.equal(recordFor(wag.thread.id).status, "sent");
+  assert.equal(introSent.length, 1);
+  assert.equal(introSent[0].senderChannelId, "chan-nicole", "found by the real lookup");
+});
+
+test("INTRODUCTION: only while the agent is waiting — one held more than two days (a contact added later) is left for a person", async () => {
+  seedIntro();
+  relayOfClient(C.wag).contact_email = null;
+  const wag = wagConversation();
+  label(L.interested, wag.thread.id);
+  await relay.sweepBrokerageRelay(NOW, introDeps(INTRO_LIVE));
+  assert.deepEqual([recordFor(wag.thread.id).status, recordFor(wag.thread.id).reason], ["held", "no_recipients"]);
+  relayOfClient(C.wag).contact_email = "wendy@wagner.test";
+  // Within two days, it goes once the contact is there; past them, it doesn't.
+  await relay.sweepBrokerageRelay(new Date(NOW.getTime() + 49 * 60 * 60_000), introDeps(INTRO_LIVE));
+  assert.deepEqual([recordFor(wag.thread.id).status, recordFor(wag.thread.id).reason], ["skipped", "intro_too_old"]);
+  assert.equal(introSent.length, 0);
+  seedIntro();
+  relayOfClient(C.wag).contact_email = null;
+  const w2 = wagConversation();
+  label(L.interested, w2.thread.id);
+  await relay.sweepBrokerageRelay(NOW, introDeps(INTRO_LIVE));
+  relayOfClient(C.wag).contact_email = "wendy@wagner.test";
+  await relay.sweepBrokerageRelay(new Date(NOW.getTime() + 6 * 60_000), introDeps(INTRO_LIVE));
+  assert.equal(recordFor(w2.thread.id).status, "sent");
 });
 
 test("PAY PER LEAD: BrokerStaffer's own record (a test row) still goes live to its own sales team", async () => {

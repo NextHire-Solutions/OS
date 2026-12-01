@@ -131,6 +131,8 @@ const RECHECK_REASONS = ["hourly_cap", "hourly_cap_click", "no_recipients", "rea
 const CAMPAIGN_REASONS = ["unknown_campaign", "ambiguous_campaign", "no_roster_record", "campaign_conflict"];
 /** A held hand-off is checked again at most this often (and an interrupted "evaluating" one after this long). */
 const RECHECK_EVERY_MS = 5 * 60 * 1000;
+/** How long after the label an introduction from Nicole may still go by itself (a hand-off: HOLD_MAX_AGE_MS). */
+export const INTRO_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 /** Held hand-offs re-checked per sweep, least recently checked first, so none is starved. */
 const RECHECK_PER_SWEEP = 25;
 const BOUNCE_POLL_MS = 10 * 60 * 1000;
@@ -558,6 +560,25 @@ function relayRowFrom(r: Row): RelayRow {
  */
 type Via = { by: "sweep" } | { by: "check"; who: string } | { by: "click"; who: string; release?: boolean } | { by: "assign"; who: string };
 
+/** Why Nicole's channel can't be sent from exactly as chosen, or null. Throws when it can't be read. */
+async function introMailboxProblem(ctx: Ctx, channelId: string, platform: string | null): Promise<string | null> {
+  const { data, error } = await ctx.mi
+    .from("channels")
+    .select("id, provider, status, emailbison_sender_email_id, emailbison_team_id, instantly_account_id")
+    .eq("id", channelId)
+    .eq("workspace_id", ctx.ws)
+    .maybeSingle();
+  if (error) throw new Error(`channels: ${error.message}`);
+  const ch = data as Row | null;
+  if (!ch) return "Nicole's mailbox is no longer in the workspace";
+  if (ch.status === "disconnected") return "Nicole's mailbox is disconnected";
+  if ((platform ?? "emailbison") === "instantly") return str(ch.instantly_account_id) ? null : "Nicole's Instantly mailbox has no account on file";
+  if (!str(String(ch.emailbison_sender_email_id ?? "")) || ch.emailbison_team_id == null) {
+    return "Nicole's EmailBison mailbox has no sender or team on file, so the send could fall back to the campaign mailbox";
+  }
+  return null;
+}
+
 /**
  * Whether we wrote to the agent after their reply — a person's answer, an introduction not yet labelled, anything: an
  * automatic introduction is then left to the team. Compared as instants, never as strings in different formats.
@@ -729,6 +750,10 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
   const delivery: Delivery = deliveryOf(ctx.perLead.ids.has(osClientId));
   // Later replies follow a hand-off only: a client introduced by Nicole is on the conversation itself.
   if (rec.kind === "follow_up" && delivery === "introduction") return stop("skipped", "later_reply_intro", who);
+  // An introduction goes while the agent is waiting: one held longer (a contact added days later, say) is for a person.
+  if (delivery === "introduction" && rec.triggeredAt && ctx.now.getTime() - Date.parse(rec.triggeredAt) > INTRO_MAX_AGE_MS) {
+    return stop("skipped", "intro_too_old", who);
+  }
 
   // The agent's reply, and who the agent is.
   const reply =
@@ -825,6 +850,17 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
       return stop("held", "read_error", { ...agent, detail: `Nicole's mailbox: ${e instanceof Error ? e.message.slice(0, 280) : String(e)}` });
     }
     if (!sender.channelId) return stop("held", "no_intro_sender", { ...agent, detail: sender.problem });
+    /*
+     * Her mailbox as the send will use it: send-reply.ts falls back to the CAMPAIGN mailbox's sender, or the
+     * conversation's team, when the chosen channel has none on file — so one without them is never sent from.
+     */
+    let mailboxProblem: string | null;
+    try {
+      mailboxProblem = await introMailboxProblem(ctx, sender.channelId, facts.platform);
+    } catch (e) {
+      return stop("held", "read_error", { ...agent, detail: `Nicole's mailbox: ${e instanceof Error ? e.message.slice(0, 280) : String(e)}` });
+    }
+    if (mailboxProblem) return stop("held", "no_intro_sender", { ...agent, detail: mailboxProblem });
     const plan = planIntroduction({
       client: routeIntro(introClientFromRow(client.row, client.name), facts.campaignName).client,
       lead: { name: facts.lead.fullName ?? reply.senderName, email: replyTo, ...facts.leadFields },
@@ -1258,7 +1294,7 @@ async function makeCtx(now: Date, deps: RelayDeps): Promise<{ ctx: Ctx | null; o
       mi, os, ws, env, now, global: settings, world, records, perLead, transport: deps.transport ?? createPostmarkTransport({ env }),
       introTransport: deps.introTransport ?? createIntroTransport({ env, admin: () => mi }),
       // Nicole's mailbox, as the Introduce button finds it (intro-sender.ts), on the conversation's platform.
-      introSender: deps.introSender ?? ((platform) => introSenderFor(mi, ws, platform ?? "emailbison")),
+      introSender: deps.introSender ?? ((platform) => introSenderFor(mi, ws, platform ?? "emailbison", { strict: true })),
       // Loaded only when there's an entry to push: nothing about the hand-off depends on it.
       caps: deps.caps !== undefined ? deps.caps : capsHoldLive(env) ? (await import("@/lib/clients/usage-billing/caps")).relayCapHook() : null,
       pushFub: deps.pushFub ?? (async (portalId, entryId) => (await import("@/lib/tools/master-inbox/integrations/push-pipeline-entry")).pushPipelineEntryToFub(portalId, entryId)),
@@ -1668,7 +1704,7 @@ export async function sendToBrokerage(
     throw new RelayActionError(
       rec.status === "failed"
         ? rec.delivery === "introduction"
-          ? "EmailBison may have sent this one — check the conversation before introducing again."
+          ? "EmailBison may have sent this one — check Nicole's sent mail in EmailBison before introducing again."
           : "Postmark may have sent this one — check Postmark's activity before sending it again."
         : `This ${rec.delivery === "introduction" ? "introduction" : "hand-off"} is already ${rec.status}.`,
       409,

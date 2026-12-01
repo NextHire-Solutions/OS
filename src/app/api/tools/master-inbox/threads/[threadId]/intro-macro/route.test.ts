@@ -93,8 +93,12 @@ test("1 Dec: Nicole's automatic introduction already went on this conversation â
   const went = await ask();
   assert.equal(went.available, false);
   assert.match(String(went.reason), /^Nicole's automatic introduction already went on this conversation at /);
-  relays = [{ status: "sending", from_address: "nicole.c@brokerstaffer.com", sent_at: null, decided_at: "2026-12-01T15:41:00.000Z" }];
+  assert.equal(went.autoIntroduced, true, "the composer refuses a second at Send on this flag");
+  relays = [{ status: "sending", from_address: "nicole.c@brokerstaffer.com", sent_at: null, decided_at: new Date(Date.now() - 60_000).toISOString() }];
   assert.equal((await ask()).reason, "Nicole's automatic introduction is being sent on this conversation right now.");
+  // No answer for over ten minutes: never finished by itself, so it no longer keeps the button off.
+  relays = [{ status: "sending", from_address: "nicole.c@brokerstaffer.com", sent_at: null, decided_at: new Date(Date.now() - 11 * 60_000).toISOString() }];
+  assert.equal((await ask()).available, true);
   // A hand-off (Postmark, pay per lead) is not an introduction from Nicole: the button is as ever.
   relays = [{ status: "sent", from_address: "agents@leads.brokerstaffer.com", sent_at: "2026-12-01T15:42:00.000Z" }];
   assert.equal((await ask()).available, true);

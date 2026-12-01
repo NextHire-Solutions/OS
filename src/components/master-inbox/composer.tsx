@@ -816,6 +816,20 @@ export function Composer({
       toast.error("Add who to forward this to — a full email address in To.");
       return;
     }
+    /*
+     * An introduction, about to go: asked afresh whether Nicole's automatic introduction (1 Dec, relay/introduction.ts)
+     * went on this conversation since the composer opened — the agent would otherwise be introduced twice. Only that
+     * answer stops the send; a lookup that fails leaves it to the person, as before.
+     */
+    if (!isForward && introInsertedRef.current && introWasSent(introInsertedRef.current, bodyText)) {
+      const fresh = await fetch(`/api/tools/master-inbox/threads/${threadId}/intro-macro`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null) as { autoIntroduced?: boolean; reason?: string } | null;
+      if (fresh?.autoIntroduced) {
+        toast.error(`${fresh.reason ?? "Nicole's automatic introduction already went on this conversation."} Nothing was sent.`);
+        return;
+      }
+    }
     setSending(true);
     try {
       // bodyHtml is already real HTML from the rich-text editor. Forward
