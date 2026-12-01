@@ -28,7 +28,7 @@ export function labelPolicy(current: string | null, target: string, everPositive
   const effects: string[] = [];
   if (isInterestedLabel(target) || isTrigger(target)) {
     effects.push(
-      "Within a minute: the Slack alert for an Interested lead (never for Demo Portal); if the client gets interested replies by direct hand-off, the reply is emailed to the client; a client billed per lead is billed for this lead." +
+      "Within a minute: the Slack alert for an Interested lead (never for Demo Portal); if the client gets interested replies by direct hand-off, the reply is emailed to the client; if its introductions are automatic, Nicole's introduction is emailed to the agent with the client copied; a client billed per lead is billed for this lead." +
         (isTrigger(target) && !isInterestedLabel(target) ? " Meetings Booked also counts as a booked call." : ""),
     );
   }

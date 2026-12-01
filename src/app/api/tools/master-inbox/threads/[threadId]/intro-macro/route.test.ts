@@ -14,6 +14,8 @@ const ROW: Record<string, unknown> = {
 };
 let columnExists = true;
 const selected: string[] = [];
+/** os_brokerage_relays on this conversation (1 Dec: an automatic introduction from Nicole blocks a second one). */
+let relays: Array<Record<string, unknown>> | Error = [];
 
 function from(table: string) {
   let asked = "";
@@ -30,8 +32,13 @@ function from(table: string) {
   };
   const b = {
     select: (c?: string) => { asked = c ?? ""; return b; },
-    eq: () => b, ilike: () => b, limit: () => b,
+    eq: () => b, ilike: () => b, limit: () => b, in: () => b,
     maybeSingle: answer,
+    // Awaited as a list: only the hand-off records are read that way here.
+    then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => {
+      if (table !== "os_brokerage_relays") return Promise.resolve({ data: null, error: null }).then(ok, bad);
+      return (relays instanceof Error ? Promise.reject(relays) : Promise.resolve({ data: relays, error: null })).then(ok, bad);
+    },
   };
   return b;
 }
@@ -79,4 +86,22 @@ test("the column not existing yet: the button still works, with the standard sub
   } finally {
     columnExists = true;
   }
+});
+
+test("1 Dec: Nicole's automatic introduction already went on this conversation — the button says so instead of sending a second", { skip }, async () => {
+  relays = [{ status: "sent", from_address: "nicole.c@brokerstaffer.com", sent_at: "2026-12-01T15:42:00.000Z", decided_at: "2026-12-01T15:41:00.000Z" }];
+  const went = await ask();
+  assert.equal(went.available, false);
+  assert.match(String(went.reason), /^Nicole's automatic introduction already went on this conversation at /);
+  relays = [{ status: "sending", from_address: "nicole.c@brokerstaffer.com", sent_at: null, decided_at: "2026-12-01T15:41:00.000Z" }];
+  assert.equal((await ask()).reason, "Nicole's automatic introduction is being sent on this conversation right now.");
+  // A hand-off (Postmark, pay per lead) is not an introduction from Nicole: the button is as ever.
+  relays = [{ status: "sent", from_address: "agents@leads.brokerstaffer.com", sent_at: "2026-12-01T15:42:00.000Z" }];
+  assert.equal((await ask()).available, true);
+  // Nothing went, or the records can't be read: the button works.
+  relays = [];
+  assert.equal((await ask()).available, true);
+  relays = new Error("os_brokerage_relays: timeout");
+  assert.equal((await ask()).available, true);
+  relays = [];
 });

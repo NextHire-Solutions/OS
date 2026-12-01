@@ -19,11 +19,8 @@ import {
   globalToRow,
   parseBrokeragePatch,
   parseGlobalPatch,
-  notPerLeadDetail,
-  notPerLeadRefusal,
   pipelineEntryFrom,
   RelaySettingsError,
-  saveNeedsPerLead,
 } from "./settings.ts";
 import { perLeadIdsFrom } from "@/lib/clients/usage-billing/per-lead-ids";
 import { DEFAULT_FROM_ADDRESS, fromAddress, isRelayAddress, liveSendAllowed, messageStream, sweepSwitchedOff } from "./gate.ts";
@@ -90,17 +87,12 @@ test("live needs every lock open: env, global switch, practice off, brokerage sw
   assert.equal(deliveryMode(DEFAULT_GLOBAL, DEFAULT_BROKERAGE, true, false, true), "practice", "the defaults");
 });
 
-test("pay per lead only (30 Nov): with every other lock open, a client not on pay per lead is practised", () => {
+test("mayGoLive false (a record that may never go live): practised whatever else is open", () => {
   const on = { ...DEFAULT_GLOBAL, enabled: true, practiceMode: false };
   const b = { ...DEFAULT_BROKERAGE, enabled: true, live: true };
-  assert.equal(deliveryMode(on, b, true, false, true), "live", "on pay per lead: as before");
-  assert.equal(deliveryMode(on, b, true, false, false), "practice", "not on pay per lead (or unknown): never live");
+  assert.equal(deliveryMode(on, b, true, false, true), "live");
+  assert.equal(deliveryMode(on, b, true, false, false), "practice");
   assert.equal(deliveryMode(on, { ...b, live: null }, true, true, false), "practice", "the old server list can't open it either");
-  assert.match(notPerLeadDetail("The Keyes Company"), /^practised: The Keyes Company isn't on pay per lead, so its introductions go from Nicole$/);
-  assert.equal(
-    notPerLeadRefusal("The Keyes Company"),
-    "The Keyes Company isn't on pay per lead, so its introductions go from Nicole. The hand-off can only be switched on for pay-per-lead clients.",
-  );
 });
 
 test("pay per lead = a row in os_usage_billing_settings, test or live; a failed read throws, never an empty answer", () => {
@@ -108,23 +100,6 @@ test("pay per lead = a row in os_usage_billing_settings, test or live; a failed 
   assert.equal(perLeadIdsFrom({ data: [], error: null }).size, 0, "nobody on it is an answer");
   assert.throws(() => perLeadIdsFrom({ data: null, error: { message: "boom" } }), /os_usage_billing_settings: boom/);
   assert.throws(() => perLeadIdsFrom({ data: null, error: null }), /no rows came back/, "no data and no error is not 'nobody'");
-});
-
-test("a save needs pay per lead when it switches on or leaves on; switching off or to Practice never does", () => {
-  const off = { ...DEFAULT_BROKERAGE };
-  const on = { ...DEFAULT_BROKERAGE, enabled: true };
-  const onLive = { ...DEFAULT_BROKERAGE, enabled: true, live: true };
-  assert.equal(saveNeedsPerLead(off, on), true, "switching on");
-  assert.equal(saveNeedsPerLead(off, { ...off, live: true }), true, "setting Live");
-  assert.equal(saveNeedsPerLead(on, { ...on, live: true }), true, "on, now Live");
-  assert.equal(saveNeedsPerLead(onLive, { ...onLive, enabled: false }), false, "switching off, Live left as it was");
-  assert.equal(saveNeedsPerLead(onLive, { ...onLive, live: false }), false, "to Practice, switch left on");
-  assert.equal(saveNeedsPerLead(onLive, { ...off, live: false }), false, "both off");
-  assert.equal(saveNeedsPerLead(on, { ...on, hourlyCap: 3 }), true, "an edit that leaves it on");
-  assert.equal(saveNeedsPerLead({ ...off, live: true }, { ...off, live: true, hourlyCap: 3 }), true, "an edit that leaves it Live");
-  assert.equal(saveNeedsPerLead(off, { ...off, recipients: "address", address: "a@b.co" }), false, "an edit while off");
-  assert.equal(saveNeedsPerLead(onLive, { ...onLive, enabled: false, live: true }), false);
-  assert.equal(saveNeedsPerLead({ ...off, live: true }, { ...off, enabled: true, live: false }), true, "on again, even with Practice");
 });
 
 test("Practice or Live per brokerage (18 Nov): never chosen is Practice — the old server list decides only while it is set", () => {

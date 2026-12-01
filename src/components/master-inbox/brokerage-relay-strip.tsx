@@ -20,7 +20,9 @@ import type { LineTone, RelayRecordView } from "@/lib/tools/master-inbox/relay/w
 type Rec = RelayRecordView & { line: { tone: LineTone; text: string } };
 
 function actionFor(r: Rec): string | null {
-  if (r.status === "ready") return r.practice ? "Send to brokerage (practice)" : "Send to brokerage";
+  // An introduction from Nicole (1 Dec): the button says so.
+  const sendLabel = r.delivery === "introduction" ? "Send introduction" : "Send to brokerage";
+  if (r.status === "ready") return r.practice ? `${sendLabel} (practice)` : sendLabel;
   // Held over the client's cap: the button is a person choosing to send it. It is refused while the cap is still reached.
   if (r.status === "held" && r.reason === "over_cap") return "Send to client";
   if (r.status === "held") return "Check again";
@@ -64,7 +66,7 @@ export function BrokerageRelayStrip({ threadId }: { threadId: string }) {
         body: JSON.stringify({ relayId: r.id }),
       });
       const body = (await res.json().catch(() => null)) as { error?: string; notice?: string | null } | null;
-      if (!res.ok) setError(body?.error ?? `The hand-off failed (${res.status})`);
+      if (!res.ok) setError(body?.error ?? `${r.delivery === "introduction" ? "The introduction" : "The hand-off"} failed (${res.status})`);
       else if (body?.notice) setNotice(body.notice);
       await load();
     } catch {
@@ -80,10 +82,13 @@ export function BrokerageRelayStrip({ threadId }: { threadId: string }) {
     <div className="mi-relay" aria-label="Brokerage hand-off">
       {records.map((r) => {
         const action = actionFor(r);
-        const to = r.recipients.map((x) => (x.name ? `${x.name} <${x.email}>` : x.email)).join(", ");
+        const fmt = (x: { name: string | null; email: string }) => (x.name ? `${x.name} <${x.email}>` : x.email);
+        const to = r.delivery === "introduction" && r.to
+          ? `${fmt(r.to)}\nCc: ${r.copied.map(fmt).join(", ")}`
+          : r.recipients.map(fmt).join(", ");
         return (
           <div key={r.id} className={`mi-relay-row mi-relay-${r.line.tone}`}>
-            <span className="mi-relay-text" title={to ? `To: ${to}${r.subject ? `\nSubject: ${r.subject}` : ""}` : undefined}>
+            <span className="mi-relay-text" title={to ? `${r.delivery === "introduction" ? "From: Nicole\nTo" : "To"}: ${to}${r.subject ? `\nSubject: ${r.subject}` : ""}` : undefined}>
               {r.line.text}
             </span>
             {action ? (

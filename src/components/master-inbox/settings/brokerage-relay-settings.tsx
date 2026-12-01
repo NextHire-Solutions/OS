@@ -68,14 +68,16 @@ function Panel({ data }: { data: RelayOverview }) {
     );
   }
 
-  const pilots = data.brokerages.filter((b) => b.relay.enabled);
+  const serverLive = serverLocks(data);
+  // Really live: switched on, set to Live, and the server's own lock for what it gets is open.
+  const pilots = data.brokerages.filter((b) => b.relay.enabled && b.relay.live === true && deliveryOfRow(b) !== null && serverLive[deliveryOfRow(b)!]);
   const leavingPractice = s.practiceMode && !practice;
   const state = !s.enabled
     ? "Off — nothing is decided or sent."
     : s.practiceMode
       ? "Practice — every Interested reply is checked and recorded with the email it would send. Nothing is sent."
-      : !data.server.liveSendAllowed || !data.server.tokenSet
-        ? "Practice on this server — Settings allow sending, but the server's own lock is closed, so nothing is sent."
+      : !serverLive.handoff && !serverLive.introduction
+        ? "Practice on this server — Settings allow sending, but the server's own locks are closed, so nothing is sent."
         : `Live for ${pilots.length} brokerage${pilots.length === 1 ? "" : "s"}${pilots.length ? ` (${pilots.map((b) => b.name).join(", ")})` : ""}; practice for the rest.`;
 
   const save = async () => {
@@ -102,7 +104,8 @@ function Panel({ data }: { data: RelayOverview }) {
           <div>
             <div className="mis-l">This server</div>
             <div className="mut">
-              Live sending: <b>{data.server.liveSendAllowed ? "allowed" : "locked"}</b> (OS_BROKERAGE_RELAY_LIVE_SEND) · Postmark token:{" "}
+              Introductions from Nicole: <b data-relay-intro-lock="">{data.server.introLiveSendAllowed ? "allowed" : "locked"}</b> (OS_AUTO_INTRO_LIVE_SEND) · Hand-offs:{" "}
+              <b>{data.server.liveSendAllowed ? "allowed" : "locked"}</b> (OS_BROKERAGE_RELAY_LIVE_SEND) · Postmark token:{" "}
               <b>{data.server.tokenSet ? "set" : "not set"}</b>
               {data.server.liveOnly ? (
                 <>
@@ -113,8 +116,13 @@ function Panel({ data }: { data: RelayOverview }) {
             </div>
           </div>
           <div>
-            <div className="mis-l">Sends from</div>
-            <div className="mut">“Agent name via BrokerStaffer” &lt;{data.server.fromAddress}&gt;, Reply-To the agent</div>
+            <div className="mis-l">What the client gets</div>
+            <div className="mut" data-relay-what="">
+              <b>Not on pay per lead:</b> the introduction, from {data.server.introFrom} — the Introduce button&apos;s email, To the agent, Cc the
+              client&apos;s introduction contacts, then labelled Introduction.
+              <br />
+              <b>Pay per lead:</b> the hand-off — the agent&apos;s reply from “Agent name via BrokerStaffer” &lt;{data.server.fromAddress}&gt;, Reply-To the agent.
+            </div>
           </div>
         </div>
       </Section>
@@ -162,11 +170,20 @@ function Panel({ data }: { data: RelayOverview }) {
 
       <TestSends tokenSet={data.server.tokenSet} tests={data.tests} />
       <Held data={data} />
-      <Brokerages rows={data.brokerages} liveGlobally={s.enabled && !s.practiceMode && data.server.liveSendAllowed && data.server.tokenSet} serverList={data.server.liveOnly !== null} />
+      <Brokerages rows={data.brokerages} liveGlobally={{ handoff: s.enabled && !s.practiceMode && serverLive.handoff, introduction: s.enabled && !s.practiceMode && serverLive.introduction }} serverList={data.server.liveOnly !== null} />
       <Recent data={data} />
     </>
   );
 }
+
+/* What each client gets (1 Dec): pay per lead the hand-off, everyone else the introduction from Nicole. Null: unknown. */
+type Delivery = "handoff" | "introduction";
+const deliveryOfRow = (b: BrokerageRow): Delivery | null => (b.perLead === true ? "handoff" : b.perLead === false ? "introduction" : null);
+/** Whether this server would send each for real: its own switch (and, for the hand-off, Postmark's token). */
+const serverLocks = (data: RelayOverview): Record<Delivery, boolean> => ({
+  handoff: data.server.liveSendAllowed && data.server.tokenSet,
+  introduction: data.server.introLiveSendAllowed,
+});
 
 /*
  * Test sends (20 Oct): to our own address(es) only, never a brokerage or an
@@ -352,7 +369,7 @@ function Held({ data }: { data: RelayOverview }) {
  * box of its own with the headings kept in view, the columns are fixed so
  * every row — Save included — fits the card's width, and a search finds one.
  */
-function Brokerages({ rows, liveGlobally, serverList }: { rows: BrokerageRow[]; liveGlobally: boolean; serverList: boolean }) {
+function Brokerages({ rows, liveGlobally, serverList }: { rows: BrokerageRow[]; liveGlobally: Record<Delivery, boolean>; serverList: boolean }) {
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -362,7 +379,7 @@ function Brokerages({ rows, liveGlobally, serverList }: { rows: BrokerageRow[]; 
   return (
     <Section
       title="Brokerages"
-      sub="Each brokerage's own switch, Practice or Live, who receives, one click or automatic, and what happens once a hand-off has gone (Label Introduction: as if introduced; Add at Interested: clients billed per lead). A brokerage switched on starts in Practice: each Interested reply is checked and recorded (see Recent hand-offs and View email) and nothing is sent until it is set to Live. A brokerage that is off is practised too."
+      sub="Each brokerage's own switch, Practice or Live, who receives, one click or automatic, and what happens once it has gone. What it gets follows its billing: on pay per lead, the hand-off; every other client, the introduction from Nicole. A brokerage switched on starts in Practice: each Interested reply is checked and recorded (see Recent hand-offs and View email) and nothing is sent until it is set to Live. A brokerage that is off is practised too."
     >
       <div className="mis-brk-bar">
         <label className="mis-find">
@@ -419,7 +436,7 @@ function Brokerages({ rows, liveGlobally, serverList }: { rows: BrokerageRow[]; 
 type Sends = "practice" | "live" | "list";
 const sendsOf = (live: boolean | null, serverList: boolean): Sends => (live === true ? "live" : live === false ? "practice" : serverList ? "list" : "practice");
 
-function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; liveGlobally: boolean; serverList: boolean }) {
+function BrokerageLine({ row, liveGlobally: liveBy, serverList }: { row: BrokerageRow; liveGlobally: Record<Delivery, boolean>; serverList: boolean }) {
   const router = useRouter();
   const show = useShowToast();
   const [enabled, setEnabled] = useState(row.relay.enabled);
@@ -432,12 +449,14 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
   const [entry, setEntry] = useState<PipelineEntry>(row.pipelineEntry);
   const [busy, setBusy] = useState(false);
   /*
-   * Pay per lead only (30 Nov, the client: "All introductions for clients who are not on the Pay Per Lead model must
-   * always be sent from Nicole"). Anyone else can't be switched on or set to Live here — the server refuses it too — but
-   * one left on can always be switched off. Null: the list couldn't be read, treated the same.
+   * What this client gets (1 Dec): pay per lead the hand-off, everyone else the introduction from Nicole — not a choice
+   * here. Unknown (the list couldn't be read): it can't be switched on now; one already on can still be switched off.
    */
-  const locked = row.perLead !== true;
-  const lockNote = row.perLead === false ? "Pay per lead only — introductions go from Nicole" : row.perLead === null ? "Pay per lead couldn't be checked — the hand-off can't be switched on now" : null;
+  const delivery = deliveryOfRow(row);
+  const intro = delivery === "introduction";
+  const liveGlobally = delivery ? liveBy[delivery] : false;
+  const locked = delivery === null;
+  const lockNote = locked ? "Pay per lead couldn't be checked — can't be switched on now" : null;
   const dirty =
     enabled !== row.relay.enabled ||
     sends !== savedSends ||
@@ -473,18 +492,16 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
         <div className="mut mis-brk-meta">
           {row.status ?? "no status"} · {row.contactsWithEmail}/{row.contacts} contacts with an email
         </div>
-        {lockNote ? (
-          <div className="mut mis-brk-meta" data-relay-ppl="">
-            {lockNote}
-          </div>
-        ) : null}
+        <div className="mut mis-brk-meta" data-relay-ppl={delivery ?? "unknown"}>
+          {lockNote ?? (intro ? "Gets: introduction from Nicole" : "Gets: hand-off (pay per lead)")}
+        </div>
       </td>
       <td>
         <Switch
           checked={enabled}
           aria-label={`${row.name} on`}
           onCheckedChange={setEnabled}
-          // Off and not on pay per lead: can't be switched on. On (left on by mistake): can still be switched off.
+          // Off, and what it would get can't be known now: can't be switched on. On: can still be switched off.
           disabled={locked && !enabled}
           title={locked && !enabled ? lockNote ?? undefined : undefined}
         />
@@ -495,23 +512,34 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
           value={sends}
           onChange={(e) => setSends(e.target.value as Sends)}
           aria-label={`${row.name}: Practice or Live`}
-          title="Practice: each Interested reply is checked and recorded, and nothing is sent. Live: hand-offs go to the brokerage for real."
+          title={intro
+            ? "Practice: each Interested reply is checked and the introduction recorded, and nothing is sent. Live: Nicole's introductions go for real."
+            : "Practice: each Interested reply is checked and recorded, and nothing is sent. Live: hand-offs go to the brokerage for real."}
           data-relay-sends=""
         >
           <option value="practice">Practice</option>
-          {/* Not on pay per lead: Live can't be chosen (one already Live can still be set to Practice). */}
+          {/* Unknown: Live can't be chosen (one already Live can still be set to Practice). */}
           <option value="live" disabled={locked && savedSends !== "live"}>Live</option>
           {savedSends === "list" ? <option value="list" disabled>Server list</option> : null}
         </select>
       </td>
       <td>
-        <select className="sel" value={recipients} onChange={(e) => setRecipients(e.target.value as RecipientMode)} aria-label="Receives" title="Introduction contacts: the client's introduction contacts, chosen by territory. One address: a single inbox you type.">
-          <option value="intro_contacts">Introduction contacts</option>
-          <option value="address">One address</option>
-        </select>
-        {recipients === "address" ? (
-          <input className="inp" type="email" placeholder="leads@brokerage.com" value={address} onChange={(e) => setAddress(e.target.value)} aria-label="Address" />
-        ) : null}
+        {intro ? (
+          // An introduction copies in the client's introduction contacts for the lead's territory, as Introduce does.
+          <span className="mut" data-relay-receives="intro" title="Cc on Nicole's introduction: the client's introduction contacts, chosen by territory — as the Introduce button does.">
+            Introduction contacts (Cc)
+          </span>
+        ) : (
+          <>
+            <select className="sel" value={recipients} onChange={(e) => setRecipients(e.target.value as RecipientMode)} aria-label="Receives" title="Introduction contacts: the client's introduction contacts, chosen by territory. One address: a single inbox you type.">
+              <option value="intro_contacts">Introduction contacts</option>
+              <option value="address">One address</option>
+            </select>
+            {recipients === "address" ? (
+              <input className="inp" type="email" placeholder="leads@brokerage.com" value={address} onChange={(e) => setAddress(e.target.value)} aria-label="Address" />
+            ) : null}
+          </>
+        )}
       </td>
       <td>
         <input className="inp" type="number" min={1} max={100} placeholder="Default" value={cap} onChange={(e) => setCap(e.target.value)} aria-label="Per hour" title="Empty: the hourly limit set above." />
@@ -524,6 +552,11 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
         </select>
       </td>
       <td>
+        {intro ? (
+          <span className="mut" data-relay-after="intro" title="Once Nicole's introduction has gone, the conversation is labelled Introduction, as a press of Introduce is: the agent joins the client's Pipeline and the usual alerts go.">
+            Label Introduction
+          </span>
+        ) : (
         <select
           className="sel"
           value={entry}
@@ -534,6 +567,7 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
           <option value="introduction">Label Introduction</option>
           <option value="interested">Add at Interested</option>
         </select>
+        )}
       </td>
       <td>
         {/* A brokerage becoming able to send for real (switched on and set to Live) while sending is live: two clicks. */}
@@ -547,7 +581,9 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
           <ConfirmButton
             label="Save"
             armedLabel="Confirm"
-            title={`Click Save, then Confirm: ${row.name}'s next hand-offs are sent for real (one click: when someone presses Send to brokerage).`}
+            title={intro
+              ? `Click Save, then Confirm: ${row.name}'s next introductions are sent from Nicole for real (one click: when someone presses Send introduction).`
+              : `Click Save, then Confirm: ${row.name}'s next hand-offs are sent for real (one click: when someone presses Send to brokerage).`}
             onConfirm={save}
             disabled={!dirty || busy}
           />
@@ -563,7 +599,7 @@ function BrokerageLine({ row, liveGlobally, serverList }: { row: BrokerageRow; l
 
 function Recent({ data }: { data: RelayOverview }) {
   return (
-    <Section title="Recent hand-offs" sub="Every Interested reply the hand-off looked at — practised, held, skipped or sent — newest first. The practice week is reviewed here: View email shows each one exactly as the brokerage would receive it.">
+    <Section title="Recent hand-offs" sub="Every Interested reply the hand-off looked at — practised, held, skipped or sent — newest first, hand-offs and introductions from Nicole alike. View email shows each one exactly as it would go.">
       {data.recent.length === 0 ? (
         <p className="mut">None yet.</p>
       ) : (
@@ -593,7 +629,15 @@ function Recent({ data }: { data: RelayOverview }) {
                     {relayLine(r, data.now).text}
                     {r.subject && r.recipients.length ? (
                       <div className="mis-em-line" data-testid="relay-line-email">
-                        <div><span>To</span> {r.recipients.map((x) => (x.name ? `${x.name} <${x.email}>` : x.email)).join(", ")}</div>
+                        {r.delivery === "introduction" ? (
+                          <>
+                            <div><span>From</span> Nicole</div>
+                            {r.to ? <div><span>To</span> {r.to.name ? `${r.to.name} <${r.to.email}>` : r.to.email}</div> : null}
+                            <div><span>Cc</span> {r.copied.map((x) => (x.name ? `${x.name} <${x.email}>` : x.email)).join(", ")}</div>
+                          </>
+                        ) : (
+                          <div><span>To</span> {r.recipients.map((x) => (x.name ? `${x.name} <${x.email}>` : x.email)).join(", ")}</div>
+                        )}
                         <div><span>Subject</span> {r.subject}</div>
                       </div>
                     ) : null}
@@ -603,7 +647,8 @@ function Recent({ data }: { data: RelayOverview }) {
                     {r.subject && r.recipients.length ? (
                       <div className="mis-em-acts">
                         <RelayEmailButton relayId={r.id} />
-                        <TestCopy relayId={r.id} to={data.tests.recipients} />
+                        {/* A copy through Postmark is for hand-offs: an introduction goes from Nicole, through EmailBison. */}
+                        {r.delivery === "introduction" ? null : <TestCopy relayId={r.id} to={data.tests.recipients} />}
                       </div>
                     ) : null}
                   </td>

@@ -5,14 +5,27 @@ import { capsHoldLive } from "@/lib/clients/usage-billing/caps-model";
 import type { OverCap, RelayCapHook } from "@/lib/clients/usage-billing/caps";
 import { perLeadIdsFrom, PER_LEAD_TABLE } from "@/lib/clients/usage-billing/per-lead-ids";
 
-import { introClientFromRow, INTRO_ROW_COLUMNS } from "../inbox/intro-macro.ts";
+import { introClientFromRow, INTRO_ROW_COLUMNS, INTRO_SUBJECT_COLUMN, routeIntro } from "../inbox/intro-macro.ts";
+import { introSenderEmail, introSenderFor, introSignOffName, type IntroSender } from "../inbox/intro-sender.ts";
+import { createIntroTransport, type IntroTransport } from "./intro-transport.ts";
+import {
+  deliveryOf,
+  INTRO_LIVE_SEND_ENV,
+  introLeadFields,
+  introLiveSendAllowed,
+  introRecipientsColumn,
+  planIntroduction,
+  storedDelivery,
+  type Delivery,
+  type IntroEmail,
+} from "./introduction.ts";
 import { enterPipeline } from "./portal-entry.ts";
 import { introduceDecision, type IntroduceFn } from "./handoff-introduction.ts";
 import { escapeLike, sameName } from "../portals/stop-person-plan.ts";
 import { getMasterInboxSupabase, workspaceId } from "../supabase";
 
 import { fromAddress, LIVE_ONLY_ENV, liveOnlyDomains, liveSendAllowed, messageStream, postmarkToken, sweepSwitchedOff, withinLiveFence, type Env } from "./gate.ts";
-import { addressHeader, agentDisplayName, buildRelayEmail, cleanDisplayName, messageIdFromPayload, providerSaysAutomatic, replyText, type RelayEmail } from "./message.ts";
+import { addressHeader, agentDisplayName, buildRelayEmail, cleanDisplayName, messageIdFromPayload, NO_NAME, providerSaysAutomatic, replyText, type RelayEmail } from "./message.ts";
 import { bounceKind, createPostmarkTransport, fetchBounces, sendTest, type PostmarkBounce, type Transport } from "./postmark.ts";
 import { asTest, parseTestRecipients, sampleEmail, takeTestSend, TEST_DAILY_CAP, TEST_RECIPIENTS, testAddressRefusal, type TestAddressContext } from "./test-send.ts";
 import { campaignKey, portalsOfClient, resolveBrokerage, type OsClientRef, type ResolvedBy, type World } from "./resolve.ts";
@@ -48,13 +61,10 @@ import {
   effectiveMode,
   globalFromRow,
   globalToRow,
-  notPerLeadDetail,
-  notPerLeadRefusal,
   parseBrokeragePatch,
   parseGlobalPatch,
   pipelineEntryFrom,
   RelaySettingsError,
-  saveNeedsPerLead,
   type BrokerageRelaySettings,
   type GlobalRelaySettings,
   type PipelineEntry,
@@ -178,6 +188,10 @@ export interface RelayDeps {
   alertSettled?: (threadId: string) => Promise<boolean>;
   /** Tests: holding replies past the lead caps. Otherwise caps.ts, and only when OS_LEAD_CAPS_HOLD=1. */
   caps?: RelayCapHook | null;
+  /** The introduction from Nicole, sent through the composer's send path (intro-transport.ts); tests pass a fake. */
+  introTransport?: IntroTransport;
+  /** Nicole's mailbox on a platform (intro-sender.ts); tests pass a fake. */
+  introSender?: (platform: string | null) => Promise<IntroSender>;
 }
 
 interface ClientRecord extends OsClientRef {
@@ -193,6 +207,8 @@ interface Ctx {
   os: Os;
   ws: string;
   transport: Transport;
+  introTransport: IntroTransport;
+  introSender: (platform: string | null) => Promise<IntroSender>;
   env: Env;
   global: GlobalRelaySettings;
   world: World;
@@ -204,8 +220,8 @@ interface Ctx {
   /** Null unless holding replies past the cap is switched on (OS_LEAD_CAPS_HOLD=1): then nothing here reads or holds anything for it. */
   caps: RelayCapHook | null;
   /**
-   * The clients on pay per lead (30 Nov): the only ones a hand-off may go live for. `error` when they couldn't be read:
-   * then nobody is (fail closed), and a hand-off that would otherwise go live is held and checked again.
+   * The clients on pay per lead: they get the hand-off; every other client gets the introduction from Nicole (1 Dec).
+   * `error` when they couldn't be read: then which of the two can't be known, so the reply is held and checked again.
    */
   perLead: { ids: Set<string>; error: string | null };
 }
@@ -248,7 +264,8 @@ export async function loadGlobalSettings(os: Os, ws: string): Promise<{ settings
  * anything is decided; the next sweep tries again.
  */
 async function loadClientRows(os: Os): Promise<Row[]> {
-  const cols = `id, aliases, status, mi_client_id, ${INTRO_ROW_COLUMNS}, relay_settings, pipeline_entry`;
+  // The client's own introduction subject too (migration 0048, run 5 Nov): an introduction from Nicole uses it (1 Dec).
+  const cols = `id, aliases, status, mi_client_id, ${INTRO_ROW_COLUMNS}, ${INTRO_SUBJECT_COLUMN}, relay_settings, pipeline_entry`;
   return readAll(
     (from, to, first) => os("os_clients").select(cols, first ? { count: "exact" } : undefined).order("id", { ascending: true }).range(from, to),
     "os_clients",
@@ -333,6 +350,8 @@ interface ThreadFacts {
   campaignName: string | null;
   subject: string | null;
   lead: LeadFacts;
+  /** Phone, company and title as the Introduce button reads them (introduction.ts introLeadFields). */
+  leadFields: { phone: string | null; company: string | null; title: string | null };
   messages: MessageFacts[];
   labels: string[];
 }
@@ -349,11 +368,13 @@ async function loadThread(mi: Mi, ws: string, threadId: string): Promise<ThreadF
   const thread = t as Row;
 
   let lead: LeadFacts = { id: null, fullName: null, email: null };
+  let leadFields: ThreadFacts["leadFields"] = { phone: null, company: null, title: null };
   if (str(thread.lead_id)) {
-    const { data, error: lErr } = await mi.from("leads").select("id, full_name, email").eq("id", String(thread.lead_id)).maybeSingle();
+    const { data, error: lErr } = await mi.from("leads").select("id, full_name, email, company, title, custom_fields").eq("id", String(thread.lead_id)).maybeSingle();
     if (lErr) throw new Error(`leads: ${lErr.message}`);
     const l = data as Row | null;
     lead = { id: str(l?.id), fullName: str(l?.full_name), email: str(l?.email) };
+    leadFields = introLeadFields(l);
   }
 
   // The newest 200 (a conversation that long still hands over its latest reply), oldest first below.
@@ -388,6 +409,7 @@ async function loadThread(mi: Mi, ws: string, threadId: string): Promise<ThreadF
     campaignName: str(thread.campaign_name),
     subject: str(thread.subject),
     lead,
+    leadFields,
     labels,
     messages: ordered.map((m) => ({
       id: String(m.id),
@@ -501,6 +523,8 @@ interface RelayRow {
   attempts: number;
   /** Whether it was prepared (or last decided) in practice — what a person was shown. */
   practice: boolean;
+  /** What it was prepared as (introduction.ts storedDelivery) — also what a person was shown. Null: nothing prepared. */
+  delivery: Delivery | null;
 }
 
 function relayRowFrom(r: Row): RelayRow {
@@ -518,6 +542,7 @@ function relayRowFrom(r: Row): RelayRow {
     decidedBy: str(r.decided_by),
     attempts: Number.isFinite(Number(r.attempts)) ? Number(r.attempts) : 0,
     practice: r.practice !== false,
+    delivery: storedDelivery(r.from_address),
   };
 }
 
@@ -532,6 +557,16 @@ function relayRowFrom(r: Row): RelayRow {
  *           intent that sends in one-click mode
  */
 type Via = { by: "sweep" } | { by: "check"; who: string } | { by: "click"; who: string; release?: boolean } | { by: "assign"; who: string };
+
+/**
+ * Whether we wrote to the agent after their reply — a person's answer, an introduction not yet labelled, anything: an
+ * automatic introduction is then left to the team. Compared as instants, never as strings in different formats.
+ */
+function answeredAfter(messages: MessageFacts[], reply: MessageFacts): boolean {
+  const at = Date.parse(reply.sentAt ?? "");
+  if (!Number.isFinite(at)) return messages.some((m) => m.direction === "outbound" && messages.indexOf(m) > messages.indexOf(reply));
+  return messages.some((m) => m.direction === "outbound" && m.id !== reply.id && Number.isFinite(Date.parse(m.sentAt ?? "")) && Date.parse(m.sentAt!) > at);
+}
 
 /** The record as it is NOW — what every decision starts from. */
 async function currentRow(ctx: Ctx, id: string): Promise<RelayRow | null> {
@@ -684,6 +719,17 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
   if (!isActiveStatus(client.status)) return stop("skipped", "brokerage_not_active", { ...who, detail: client.status ?? "no status" });
   if (client.blocked) return stop("skipped", "billing_block", who);
 
+  /*
+   * What reaches the client (1 Dec, the client: "We need automatic introductions for all non-Pay Per Lead clients to
+   * always be sent from Nicole. Homebase should remain as it is."): on pay per lead, the hand-off (the agent's reply,
+   * through Postmark); every other client, the introduction from Nicole (introduction.ts). Not knowable while pay per
+   * lead can't be read: held and checked again, never one guessed for the other.
+   */
+  if (ctx.perLead.error) return stop("held", "read_error", { ...who, detail: `pay per lead: ${ctx.perLead.error.slice(0, 280)}` });
+  const delivery: Delivery = deliveryOf(ctx.perLead.ids.has(osClientId));
+  // Later replies follow a hand-off only: a client introduced by Nicole is on the conversation itself.
+  if (rec.kind === "follow_up" && delivery === "introduction") return stop("skipped", "later_reply_intro", who);
+
   // The agent's reply, and who the agent is.
   const reply =
     rec.kind === "follow_up"
@@ -719,6 +765,8 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
 
   const own = replyText(reply);
   if (!own) return stop("skipped", "empty_reply", agent);
+  // Someone already answered the agent (a question, an introduction not yet labelled): an introduction is theirs to send.
+  if (delivery === "introduction" && answeredAfter(facts.messages, reply)) return stop("skipped", "team_replied", agent);
   if (providerSaysAutomatic(payload) || looksAutomatic(reply.subject, own, reply.sender)) return stop("skipped", "auto_reply", agent);
   if (looksLikeOptOut(own)) return stop("skipped", "unsubscribe", agent);
 
@@ -763,50 +811,78 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     return stop("held", "read_error", { ...agent, detail: e instanceof Error ? e.message.slice(0, 300) : String(e) });
   }
 
+  /*
+   * The introduction from Nicole (1 Dec): the Introduce button's email for this lead, From her mailbox on this
+   * conversation's platform. No usable mailbox: held — an introduction never goes from anyone else (the client, 30 Nov).
+   * A gap a person would have fixed before pressing Send: held for a person, never sent with the hole.
+   */
+  let intro: { email: IntroEmail; channelId: string } | null = null;
+  if (delivery === "introduction") {
+    let sender: IntroSender;
+    try {
+      sender = await ctx.introSender(facts.platform);
+    } catch (e) {
+      return stop("held", "read_error", { ...agent, detail: `Nicole's mailbox: ${e instanceof Error ? e.message.slice(0, 280) : String(e)}` });
+    }
+    if (!sender.channelId) return stop("held", "no_intro_sender", { ...agent, detail: sender.problem });
+    const plan = planIntroduction({
+      client: routeIntro(introClientFromRow(client.row, client.name), facts.campaignName).client,
+      lead: { name: facts.lead.fullName ?? reply.senderName, email: replyTo, ...facts.leadFields },
+      to: { name: agentName === NO_NAME ? null : agentName, email: replyTo },
+      threadSubject: reply.subject ?? facts.subject,
+      sender: { email: sender.email, name: introSignOffName(sender, null) },
+      exclude: agentEmails,
+    });
+    if (!plan.ok) return stop("held", plan.reason, { ...agent, detail: plan.detail });
+    intro = { email: plan.email, channelId: sender.channelId };
+  }
+
   // Who receives it.
   let recipients: Recipient[];
-  if (rec.kind === "follow_up") {
+  if (intro) {
+    recipients = intro.email.people;
+  } else if (rec.kind === "follow_up") {
     recipients = recordView(parent!).recipients;
   } else {
     recipients = planRecipients(client.relay, introClientFromRow(client.row, client.name), facts.campaignName, agentEmails).recipients;
   }
   if (!recipients.length) return stop("held", "no_recipients", agent);
+  // Every address it goes to: the fence below checks them all (an introduction goes to the agent and is copied to us).
+  const addressed = intro ? [intro.email.to.email, ...intro.email.cc.map((c) => c.email)] : recipients.map((r) => r.email);
 
   // Live only when every lock is open; a later reply never goes live after a practised hand-off.
   const parentPractised = rec.kind === "follow_up" && parent?.practice !== false;
   const listSet = liveOnlyDomains(ctx.env) !== null;
-  /*
-   * Pay per lead only (30 Nov): for every other client an introduction goes from Nicole, so its hand-off is practised,
-   * and says why. Couldn't be read, while every other lock is open: held and checked again — never live on a guess, and
-   * a pay-per-lead client's reply isn't turned into practice by a blip.
-   */
-  const perLead = ctx.perLead.ids.has(osClientId);
-  const liveButForPerLead = !parentPractised && deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), listSet, true) === "live";
-  if (liveButForPerLead && ctx.perLead.error) return stop("held", "read_error", { ...agent, detail: `pay per lead: ${ctx.perLead.error.slice(0, 280)}` });
-  const notPerLead = liveButForPerLead && !perLead;
-  const unfenced = parentPractised ? "practice" : deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), listSet, perLead);
+  // Each has its own server switch: OS_BROKERAGE_RELAY_LIVE_SEND for the hand-off, OS_AUTO_INTRO_LIVE_SEND for an introduction.
+  const serverAllows = (env: Env) => (delivery === "introduction" ? introLiveSendAllowed(env) : liveSendAllowed(env));
+  const unfenced = parentPractised ? "practice" : deliveryMode(ctx.global, client.relay, serverAllows(ctx.env), listSet, true);
   // The pilot fence (gate.ts): live only when every recipient is on an allowed domain — anything else is practised, and says why.
-  const fenced = unfenced === "live" && !withinLiveFence(recipients.map((r) => r.email), ctx.env);
+  const fenced = unfenced === "live" && !withinLiveFence(addressed, ctx.env);
   const mode = fenced ? "practice" : unfenced;
   // Set to Practice on the page (18 Nov) while every other lock is open: practised, and says so.
   const setToPractice = !parentPractised && !brokerageLive(client.relay, listSet)
-    && deliveryMode(ctx.global, { ...client.relay, live: true }, liveSendAllowed(ctx.env), listSet, perLead) === "live";
+    && deliveryMode(ctx.global, { ...client.relay, live: true }, serverAllows(ctx.env), listSet, true) === "live";
+  // Live on the page, but the server's switch for introductions is still off: practised, and says so.
+  const serverOff = !parentPractised && delivery === "introduction" && !introLiveSendAllowed(ctx.env)
+    && deliveryMode(ctx.global, client.relay, true, listSet, true) === "live";
   const practice = mode === "practice";
 
   const agentMessageId = messageIdFromPayload(payload);
 
-  const email: RelayEmail = buildRelayEmail({
-    relayId: rec.id,
-    threadId: facts.id,
-    fromAddress: fromAddress(ctx.env),
-    agentName,
-    replyTo,
-    recipients,
-    threadSubject: facts.subject,
-    reply,
-    messages: facts.messages,
-    agentMessageId,
-  });
+  const email: RelayEmail | null = intro
+    ? null
+    : buildRelayEmail({
+        relayId: rec.id,
+        threadId: facts.id,
+        fromAddress: fromAddress(ctx.env),
+        agentName,
+        replyTo,
+        recipients,
+        threadSubject: facts.subject,
+        reply,
+        messages: facts.messages,
+        agentMessageId,
+      });
 
   const computed: Row = {
     ...agent,
@@ -814,16 +890,37 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     reason: null,
     detail: null,
     error: null,
-    ...(fenced ? { detail: `practised: a recipient is outside ${LIVE_ONLY_ENV}` } : notPerLead ? { detail: notPerLeadDetail(client.name) } : setToPractice ? { detail: "practised: this brokerage is set to Practice" } : {}),
-    recipients,
-    from_name: email.fromName,
-    from_address: email.fromAddress,
-    reply_to: email.replyTo,
-    subject: email.subject,
-    text_body: email.textBody,
-    html_body: email.htmlBody,
-    headers: email.headers,
-    pipeline_action: client.pipelineEntry === "interested" ? "enter_at_interested" : "label_introduction",
+    ...(fenced
+      ? { detail: `practised: a recipient is outside ${LIVE_ONLY_ENV}` }
+      : serverOff
+        ? { detail: `practised: introductions from Nicole aren't switched on on the server yet (${INTRO_LIVE_SEND_ENV})` }
+        : setToPractice
+          ? { detail: "practised: this brokerage is set to Practice" }
+          : {}),
+    ...(intro
+      ? {
+          recipients: introRecipientsColumn(intro.email),
+          from_name: intro.email.fromName,
+          from_address: intro.email.fromAddress,
+          reply_to: null,
+          subject: intro.email.subject,
+          text_body: intro.email.textBody,
+          html_body: intro.email.htmlBody,
+          headers: [],
+          // An introduction is always labelled Introduction once it has gone, as a press of Introduce is.
+          pipeline_action: "label_introduction",
+        }
+      : {
+          recipients,
+          from_name: email!.fromName,
+          from_address: email!.fromAddress,
+          reply_to: email!.replyTo,
+          subject: email!.subject,
+          text_body: email!.textBody,
+          html_body: email!.htmlBody,
+          headers: email!.headers,
+          pipeline_action: client.pipelineEntry === "interested" ? "enter_at_interested" : "label_introduction",
+        }),
     counts_as_introduction: ctx.global.countsAsIntroduction,
     practice,
   };
@@ -863,8 +960,28 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
    * said — so it is prepared again in the new mode and waits for a new press.
    * The same holds for a press that waited out the hourly cap.
    */
-  if (via.by === "click" && rec.practice !== practice) {
+  // The same when what it would send has changed since (the client's billing changed: a hand-off became an introduction).
+  if (via.by === "click" && (rec.practice !== practice || (rec.delivery !== null && rec.delivery !== delivery))) {
     return settle("ready", { ...computed, decided_by: decidedBy });
+  }
+
+  /*
+   * An introduction, about to really go: the conversation once more, as it is now. A person may have pressed Introduce,
+   * taken the label off, or answered the agent in the seconds since it was read — any of those, and it is theirs.
+   */
+  if (intro && !practice) {
+    let now: ThreadFacts | null;
+    try {
+      now = await loadThread(ctx.mi, ctx.ws, rec.threadId);
+    } catch (e) {
+      return stop("held", "read_error", { ...computed, detail: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+    }
+    if (!now) return stop("skipped", "no_agent_reply", { ...computed, detail: "the conversation is gone" });
+    if (hasIntroductionLabel(now.labels)) return stop("skipped", "already_introduced", { ...computed, detail: "Introduction label" });
+    if (!now.labels.some(isTriggerLabel)) return stop("skipped", "no_longer_interested", computed);
+    const stoppedNow = stopLabel(now.labels);
+    if (stoppedNow) return stop("skipped", "stop_label", { ...computed, detail: stoppedNow });
+    if (answeredAfter(now.messages, reply)) return stop("skipped", "team_replied", computed);
   }
 
   // The hourly cap, counted within the same mode (practice counts practice).
@@ -925,16 +1042,21 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     const { data: clientRow, error: swErr } = await ctx.os("os_clients").select("relay_settings").eq("id", osClientId).maybeSingle();
     if (swErr) return stop("held", "read_error", { ...computed, detail: `switches: ${swErr.message}` });
     const nowBrokerage = brokerageFromJson((clientRow as Row | null)?.relay_settings);
-    // Pay per lead as it is NOW too (30 Nov), read afresh: a record prepared live before can't be sent, by a click or the sweep, for a client that isn't.
-    let perLeadNow: boolean;
+    // Pay per lead as it is NOW too, read afresh: what was prepared as one is never sent as the other (a hand-off for a
+    // client no longer on pay per lead, or an introduction for one now on it).
+    let deliveryNow: Delivery;
     try {
-      perLeadNow = (await loadPerLeadIds(ctx.os)).has(osClientId);
+      deliveryNow = deliveryOf((await loadPerLeadIds(ctx.os)).has(osClientId));
     } catch (e) {
       return stop("held", "read_error", { ...computed, detail: `pay per lead: ${e instanceof Error ? e.message.slice(0, 280) : String(e)}` });
     }
-    const stillLive = !missing && nowGlobal.enabled && deliveryMode(nowGlobal, nowBrokerage, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null, perLeadNow) === "live" && withinLiveFence(recipients.map((r) => r.email), ctx.env);
+    const serverNow = deliveryNow === "introduction" ? introLiveSendAllowed(ctx.env) : liveSendAllowed(ctx.env);
+    const stillLive = deliveryNow === delivery && !missing && nowGlobal.enabled && deliveryMode(nowGlobal, nowBrokerage, serverNow, liveOnlyDomains(ctx.env) !== null, true) === "live" && withinLiveFence(addressed, ctx.env);
     const stillMayGo = via.by === "click" || effectiveMode(nowGlobal, nowBrokerage) === "automatic";
-    if (!stillLive || !stillMayGo) return settle("ready", { ...computed, practice: !stillLive, ...(perLeadNow ? {} : { detail: notPerLeadDetail(client.name) }), decided_by: decidedBy });
+    if (!stillLive || !stillMayGo) {
+      const changed = deliveryNow !== delivery ? { detail: "prepared again: the client's pay per lead changed since — nothing was sent" } : {};
+      return settle("ready", { ...computed, practice: !stillLive, ...changed, decided_by: decidedBy });
+    }
   }
 
   /*
@@ -956,8 +1078,18 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
   if (lockErr) throw new Error(`os_brokerage_relays: ${lockErr.message}`);
   if (!((locked ?? []) as Row[]).length) return "sending";
 
-  // The transport checks the env switch again before it builds a request.
-  const res = await ctx.transport.send(email);
+  // Each transport checks its env switch again before it builds a request.
+  const res = intro
+    ? await ctx.introTransport.send({
+        workspaceId: ctx.ws,
+        threadId: rec.threadId,
+        senderChannelId: intro.channelId,
+        to: intro.email.to,
+        cc: intro.email.cc,
+        subject: intro.email.subject,
+        html: intro.email.htmlBody,
+      })
+    : await ctx.transport.send(email!);
   if (res.ok) {
     /*
      * On the new model the agent goes into the client's Pipeline too. Everyone else's conversation is labelled
@@ -965,14 +1097,18 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
      * and added to the client portal pipeline and all the actions after"). Marked with the send, so a run that dies
      * after this line is finished by the next sweep.
      */
-    const entering = rec.kind === "handoff" && client.pipelineEntry === "interested";
-    const introducing = rec.kind === "handoff" && client.pipelineEntry !== "interested";
+    // An introduction from Nicole is always labelled Introduction, as a press of Introduce is.
+    const entering = !intro && rec.kind === "handoff" && client.pipelineEntry === "interested";
+    const introducing = rec.kind === "handoff" && (intro !== null || client.pipelineEntry !== "interested");
     const sentAt = new Date().toISOString();
+    if (intro) {
+      console.log(`[auto-intro] SENT ${rec.id} thread=${rec.threadId} client=${client.name} from=${intro.email.fromAddress} to=${intro.email.to.email} cc=${intro.email.cc.map((c) => c.email).join(",")} (EmailBison ${res.messageId ?? "no id"})`);
+    }
     try {
       await afterSend(ctx, rec.id, { status: "sent", sent_at: sentAt, provider_message_id: res.messageId, ...(entering ? { detail: PIPELINE_PENDING } : introducing ? { detail: INTRO_PENDING } : {}) });
     } catch (e) {
       // It WENT. The record stays "sending", which is never retried; this line is how to repair it.
-      console.error(`[brokerage-relay] SENT hand-off ${rec.id} (Postmark MessageID ${res.messageId}) but could not record it: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`[brokerage-relay] SENT ${intro ? "introduction" : "hand-off"} ${rec.id} (${intro ? "EmailBison" : "Postmark MessageID"} ${res.messageId}) but could not record it: ${e instanceof Error ? e.message : String(e)}`);
       throw e;
     }
     if (entering) await settlePipelineEntry(ctx, { id: rec.id, mi_client_id: portalId, thread_id: rec.threadId, os_client_id: osClientId, brokerage_name: client.name, agent_name: agentName, agent_email: agentEmail });
@@ -983,7 +1119,9 @@ async function evaluate(ctx: Ctx, given: RelayRow, via: Via): Promise<RelayStatu
     // Definitely not sent: free the agent's slot so "Try again" can claim it.
     await ctx.os("os_brokerage_relay_agents").delete().eq("workspace_id", ctx.ws).eq("os_client_id", osClientId).eq("agent_email", agentEmail).eq("mode", mode);
   }
-  await afterSend(ctx, rec.id, { status: "failed", reason: res.definite ? "send_failed" : res.partial ? "send_partial" : "send_unknown", error: res.error.slice(0, 500) });
+  const partial = "partial" in res && res.partial === true;
+  if (intro) console.error(`[auto-intro] NOT SENT ${rec.id} thread=${rec.threadId} client=${client.name} (${res.definite ? "refused" : "unknown"}): ${res.error.slice(0, 300)}`);
+  await afterSend(ctx, rec.id, { status: "failed", reason: res.definite ? "send_failed" : partial ? "send_partial" : "send_unknown", error: res.error.slice(0, 500) });
   return "failed";
 }
 
@@ -1114,10 +1252,13 @@ async function makeCtx(now: Date, deps: RelayDeps): Promise<{ ctx: Ctx | null; o
   if (!settings.enabled) return { ctx: null, off: "switched off in Settings" };
   const { world, records } = await loadWorld(mi, os);
   const perLead = await perLeadOrError(os);
-  if (perLead.error) console.error(`[brokerage-relay] pay per lead couldn't be read, so no hand-off goes live: ${perLead.error}`);
+  if (perLead.error) console.error(`[brokerage-relay] pay per lead couldn't be read, so every reply is held until it can: ${perLead.error}`);
   return {
     ctx: {
       mi, os, ws, env, now, global: settings, world, records, perLead, transport: deps.transport ?? createPostmarkTransport({ env }),
+      introTransport: deps.introTransport ?? createIntroTransport({ env, admin: () => mi }),
+      // Nicole's mailbox, as the Introduce button finds it (intro-sender.ts), on the conversation's platform.
+      introSender: deps.introSender ?? ((platform) => introSenderFor(mi, ws, platform ?? "emailbison")),
       // Loaded only when there's an entry to push: nothing about the hand-off depends on it.
       caps: deps.caps !== undefined ? deps.caps : capsHoldLive(env) ? (await import("@/lib/clients/usage-billing/caps")).relayCapHook() : null,
       pushFub: deps.pushFub ?? (async (portalId, entryId) => (await import("@/lib/tools/master-inbox/integrations/push-pipeline-entry")).pushPipelineEntryToFub(portalId, entryId)),
@@ -1526,8 +1667,10 @@ export async function sendToBrokerage(
   if (!send && rec.status !== "held") {
     throw new RelayActionError(
       rec.status === "failed"
-        ? "Postmark may have sent this one — check Postmark's activity before sending it again."
-        : `This hand-off is already ${rec.status}.`,
+        ? rec.delivery === "introduction"
+          ? "EmailBison may have sent this one — check the conversation before introducing again."
+          : "Postmark may have sent this one — check Postmark's activity before sending it again."
+        : `This ${rec.delivery === "introduction" ? "introduction" : "hand-off"} is already ${rec.status}.`,
       409,
     );
   }
@@ -1536,11 +1679,14 @@ export async function sendToBrokerage(
   const view = recordView((after ?? data) as Row);
   let notice: string | null = null;
   if (send && view.status === "ready") {
-    notice = view.practice
-      ? "Sending is back in practice since this was prepared — it has been prepared again. Press again to record it as practice."
-      : "This was prepared in practice, and sending is now live — nothing was sent. Press Send to brokerage again to send it for real.";
+    const button = view.delivery === "introduction" ? "Send introduction" : "Send to brokerage";
+    notice = rec.delivery !== null && view.delivery !== rec.delivery
+      ? `This client's billing changed since this was prepared, so it has been prepared again as ${view.delivery === "introduction" ? "an introduction from Nicole" : "a hand-off"} — nothing was sent. Read it, then press ${button} again.`
+      : view.practice
+        ? "Sending is back in practice since this was prepared — it has been prepared again. Press again to record it as practice."
+        : `This was prepared in practice, and sending is now live — nothing was sent. Press ${button} again to send it for real.`;
   } else if (view.status === "sending" && rec.status !== "sending") {
-    notice = "Someone else is sending this hand-off right now.";
+    notice = view.delivery === "introduction" ? "Someone else is sending this introduction right now." : "Someone else is sending this hand-off right now.";
   }
   return { ...view, notice };
 }
@@ -1581,9 +1727,11 @@ async function releaseOverCap(ctx: Ctx, rec: RelayRow, row: Row, who: string, de
   if (!client || !isActiveStatus(client.status) || client.blocked) {
     throw new RelayActionError(`${client?.name ?? "This client"} isn't receiving hand-offs right now, so this wasn't sent.`, 409);
   }
-  // Pay per lead only (30 Nov): unknown is never "yes".
+  // A held reply is a pay-per-lead one (the caps are per lead): unknown, or no longer on it, is never "yes".
   if (ctx.perLead.error) throw new RelayActionError(`Pay per lead couldn't be checked, so nothing was sent: ${ctx.perLead.error}`, 502);
-  if (!ctx.perLead.ids.has(osClientId)) throw new RelayActionError(`${notPerLeadRefusal(client.name)} Nothing was sent.`, 409);
+  if (!ctx.perLead.ids.has(osClientId)) {
+    throw new RelayActionError(`${client.name} isn't on pay per lead any more, so its introductions go from Nicole. Nothing was sent — introduce this agent with Introduce.`, 409);
+  }
   const agentEmail = agentEmailOf(lead, null);
   const recipients = planRecipients(client.relay, introClientFromRow(client.row, client.name), facts.campaignName, agentEmail ? [agentEmail] : []).recipients;
   if (deliveryMode(ctx.global, client.relay, liveSendAllowed(ctx.env), liveOnlyDomains(ctx.env) !== null, true) !== "live" || !withinLiveFence(recipients.map((r) => r.email), ctx.env)) {
@@ -1755,6 +1903,8 @@ export async function sendRelayTest(relayId: string | null, who: string, deps: R
     const r = data as Row;
     const subject = str(r.subject), text = str(r.text_body), html = str(r.html_body);
     if (!subject || !text || !html) throw new RelayActionError("This hand-off has no prepared email — only one that was prepared or practised can be sent as a test.", 409);
+    // Through Postmark, a copy of Nicole's introduction would come from somewhere she never sends from: View email shows it exactly.
+    if (storedDelivery(r.from_address) === "introduction") throw new RelayActionError("This is an introduction from Nicole, which goes through EmailBison, not Postmark — View email shows it exactly as it would go.", 409);
     const fromName = cleanDisplayName(str(r.from_name)) || "An agent via BrokerStaffer";
     const fromAddr = str(r.from_address) ?? fromAddress(env);
     base = { fromName, fromAddress: fromAddr, from: `"${fromName}" <${fromAddr}>`, subject, textBody: text, htmlBody: html };
@@ -1793,16 +1943,20 @@ export interface RelayEmailView {
   email: {
     from: string;
     to: Array<{ name: string | null; email: string; header: string }>;
+    /** An introduction's Cc: Nicole's standing copy and the client's people. Empty for a hand-off. */
+    cc: Array<{ name: string | null; email: string; header: string }>;
     replyTo: string | null;
     subject: string;
     textBody: string;
     htmlBody: string;
     headers: Array<{ Name: string; Value: string }>;
   } | null;
-  /** How Postmark would be asked to send it. */
+  /** A hand-off (Postmark) or an introduction from Nicole (EmailBison). */
+  delivery: "handoff" | "introduction";
+  /** How Postmark would be asked to send it (a hand-off only). */
   postmark: { stream: string; trackOpens: false; trackLinks: "None"; tag: string };
-  /** Whether THIS server could send for real at all (the env switch) — never the token. */
-  server: { liveSendAllowed: boolean };
+  /** Whether THIS server could send for real at all (each env switch) — never the token. */
+  server: { liveSendAllowed: boolean; introLiveSendAllowed: boolean };
   providerMessageId: string | null;
 }
 
@@ -1817,8 +1971,10 @@ export async function relayEmailView(relayId: string, deps: RelayDeps = {}): Pro
   const view = recordView(r);
   const subject = str(r.subject), text = str(r.text_body), html = str(r.html_body);
   const prepared = !!(subject && text && html && view.recipients.length);
-  const fromName = cleanDisplayName(str(r.from_name)) || "An agent via BrokerStaffer";
+  const intro = view.delivery === "introduction";
+  const fromName = cleanDisplayName(str(r.from_name)) || (intro ? "" : "An agent via BrokerStaffer");
   const fromAddr = str(r.from_address) ?? fromAddress(env);
+  const withHeader = (x: { name: string | null; email: string }) => ({ ...x, header: addressHeader(x.name, x.email) });
   const headers = Array.isArray(r.headers)
     ? (r.headers as unknown[]).filter((h): h is { Name: string; Value: string } => !!h && typeof (h as Row).Name === "string" && typeof (h as Row).Value === "string")
     : [];
@@ -1828,7 +1984,8 @@ export async function relayEmailView(relayId: string, deps: RelayDeps = {}): Pro
     email: prepared
       ? {
           from: addressHeader(fromName, fromAddr),
-          to: view.recipients.map((x) => ({ ...x, header: addressHeader(x.name, x.email) })),
+          to: intro ? (view.to ? [withHeader(view.to)] : []) : view.recipients.map(withHeader),
+          cc: intro ? view.copied.map(withHeader) : [],
           replyTo: str(r.reply_to),
           subject: subject!,
           textBody: text!,
@@ -1836,8 +1993,9 @@ export async function relayEmailView(relayId: string, deps: RelayDeps = {}): Pro
           headers,
         }
       : null,
+    delivery: view.delivery,
     postmark: { stream: messageStream(env), trackOpens: false, trackLinks: "None", tag: "brokerage-relay" },
-    server: { liveSendAllowed: liveSendAllowed(env) },
+    server: { liveSendAllowed: liveSendAllowed(env), introLiveSendAllowed: introLiveSendAllowed(env) },
     providerMessageId: str(r.provider_message_id),
   };
 }
@@ -1905,22 +2063,9 @@ export async function saveBrokerageSettings(osClientId: string, body: unknown, d
     throw new RelayActionError(e instanceof RelaySettingsError ? e.message : "Invalid settings.");
   }
   /*
-   * Pay per lead only (30 Nov, the client: "All introductions for clients who are not on the Pay Per Lead model must
-   * always be sent from Nicole"). A save that would leave another client's hand-off switched on, or Live, is refused;
-   * one that switches it off, or to Practice, always goes through. Unreadable: refused too, never "yes".
+   * Any client can be switched on (1 Dec): what it gets follows its billing, not this switch — pay per lead the hand-off,
+   * everyone else the introduction from Nicole (introduction.ts). (30 Nov to 1 Dec only pay per lead could.)
    */
-  if (saveNeedsPerLead(stored, parsed.settings)) {
-    const name = String((read.data as Row).name ?? "") || "This client";
-    let perLead: boolean;
-    try {
-      perLead = (await loadPerLeadIds(os)).has(osClientId);
-    } catch (e) {
-      throw new RelayActionError(`Pay per lead couldn't be checked (${e instanceof Error ? e.message : String(e)}), so nothing was saved. Try again.`, 503);
-    }
-    if (!perLead) {
-      throw new RelayActionError(stored.enabled || stored.live === true ? `${notPerLeadRefusal(name)} Switch it off, or set it to Practice, to save.` : notPerLeadRefusal(name), 409);
-    }
-  }
   const patch: Row = { relay_settings: brokerageToJson(parsed.settings) };
   if (parsed.pipelineEntry) patch.pipeline_entry = parsed.pipelineEntry;
   const { error } = await os("os_clients").update(patch).eq("id", osClientId);
@@ -1955,7 +2100,7 @@ export interface BrokerageRow {
   id: string;
   name: string;
   status: string | null;
-  /** On pay per lead (30 Nov): the only clients whose hand-off can be switched on. Null: it couldn't be read. */
+  /** On pay per lead: it gets the hand-off; otherwise the introduction from Nicole (1 Dec). Null: it couldn't be read. */
   perLead: boolean | null;
   relay: BrokerageRelaySettings;
   pipelineEntry: PipelineEntry;
@@ -1977,8 +2122,11 @@ export interface HeldCampaign {
 export interface RelayOverview {
   available: boolean;
   settings: GlobalRelaySettings;
-  /** liveOnly: the pilot fence's domains while OS_BROKERAGE_RELAY_LIVE_ONLY is set (gate.ts), else null. */
-  server: { liveSendAllowed: boolean; tokenSet: boolean; fromAddress: string; liveOnly: string[] | null };
+  /**
+   * liveOnly: the pilot fence's domains while OS_BROKERAGE_RELAY_LIVE_ONLY is set (gate.ts), else null. introLiveSendAllowed:
+   * OS_AUTO_INTRO_LIVE_SEND, the server's switch for introductions from Nicole; introFrom: the address they go from.
+   */
+  server: { liveSendAllowed: boolean; tokenSet: boolean; fromAddress: string; liveOnly: string[] | null; introLiveSendAllowed: boolean; introFrom: string };
   brokerages: BrokerageRow[];
   held: HeldCampaign[];
   recent: Array<RelayRecordView & { threadId: string; agentName: string | null }>;
@@ -1994,7 +2142,10 @@ export async function relayOverview(deps: RelayDeps = {}, at = new Date()): Prom
   const os: Os = deps.os ?? osTable;
   const ws = deps.ws ?? (await workspaceId());
   const now = at.toISOString();
-  const server = { liveSendAllowed: liveSendAllowed(env), tokenSet: postmarkToken(env) !== null, fromAddress: fromAddress(env), liveOnly: liveOnlyDomains(env) };
+  const server = {
+    liveSendAllowed: liveSendAllowed(env), tokenSet: postmarkToken(env) !== null, fromAddress: fromAddress(env), liveOnly: liveOnlyDomains(env),
+    introLiveSendAllowed: introLiveSendAllowed(env), introFrom: introSenderEmail(),
+  };
   const { settings, missing } = await loadGlobalSettings(os, ws);
   const tests = await loadTestRecipients(os, ws).then((t) => ({ recipients: t.list, ready: t.ready }));
   if (missing) return { available: false, settings, server, brokerages: [], held: [], recent: [], tests, now };

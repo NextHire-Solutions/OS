@@ -6,6 +6,8 @@ import { osTable } from "@/lib/clients/os-db";
 import { createAdminSupabase } from "@/lib/supabase/admin";
 import { introSenderFor } from "@/lib/tools/master-inbox/inbox/intro-sender";
 import { directHandoffReason } from "@/lib/tools/master-inbox/relay/settings";
+import { storedDelivery } from "@/lib/tools/master-inbox/relay/delivery";
+import { stamp } from "@/lib/tools/master-inbox/relay/wording";
 import {
   INTRO_ROW_COLUMNS,
   INTRO_SUBJECT_COLUMN,
@@ -91,6 +93,30 @@ export async function GET(
   }
   if (!thread || thread.workspace_id !== session.activeWorkspace.id) {
     return NextResponse.json({ error: "No such conversation" }, { status: 404 });
+  }
+
+  /*
+   * Nicole's automatic introduction (1 Dec) already went on this conversation — or is going: a second one from the
+   * button would introduce the agent twice. A record that can't be read never blocks the button.
+   */
+  try {
+    const { data: auto } = await osTable("os_brokerage_relays")
+      .select("status, from_address, sent_at, decided_at")
+      .eq("thread_id", threadId)
+      .in("status", ["sending", "sent", "bounced"])
+      .limit(5);
+    const went = ((auto ?? []) as Array<Record<string, unknown>>).find((r) => storedDelivery(r.from_address) === "introduction");
+    if (went) {
+      const when = stamp((went.sent_at as string | null) ?? (went.decided_at as string | null), new Date().toISOString());
+      return NextResponse.json<Unavailable>({
+        available: false,
+        reason: went.status === "sending"
+          ? "Nicole's automatic introduction is being sent on this conversation right now."
+          : `Nicole's automatic introduction already went on this conversation${when ? ` at ${when}` : ""}.`,
+      });
+    }
+  } catch {
+    /* unreadable: the button works as ever */
   }
 
   const clientId = (thread.client_id as string | null) ?? null;

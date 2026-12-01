@@ -76,7 +76,9 @@ export type SendActor =
   /** A signed-in person. `userId` is null in the OS, which has no auth.users rows. */
   | { kind: "user"; userId: string | null }
   /** A reply agent sending its own draft. */
-  | { kind: "agent"; agentId: string };
+  | { kind: "agent"; agentId: string }
+  /** The OS itself, e.g. an automatic introduction from Nicole (relay/intro-transport.ts). */
+  | { kind: "automation"; name: string };
 
 export interface SendOutboundReplyInput {
   /** The service-role client the route used for every write. */

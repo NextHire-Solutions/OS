@@ -8,6 +8,9 @@
 
 export type RelayStatus = "held" | "skipped" | "ready" | "practice" | "sending" | "sent" | "failed" | "bounced";
 
+/** What reaches the client: the agent's reply forwarded (pay per lead), or the introduction from Nicole (1 Dec). */
+export type RelayDelivery = "handoff" | "introduction";
+
 export interface RelayRecordView {
   id: string;
   kind: "handoff" | "follow_up";
@@ -16,7 +19,13 @@ export interface RelayRecordView {
   detail: string | null;
   brokerageName: string | null;
   campaignName: string | null;
+  /** The client's people who receive it (an introduction: who is copied in to be introduced). */
   recipients: Array<{ name: string | null; email: string }>;
+  /** Which of the two this is, from who it is From: an introduction comes from Nicole, a hand-off from the relay domain. */
+  delivery: RelayDelivery;
+  /** An introduction only: the agent it is a reply to, and everyone on Cc (Nicole's standing copy included). */
+  to: { name: string | null; email: string } | null;
+  copied: Array<{ name: string | null; email: string }>;
   practice: boolean;
   trigger: string | null;
   subject: string | null;
@@ -65,6 +74,14 @@ export const REASON_TEXT: Record<string, string> = {
   send_failed: "Postmark refused it — nothing was sent.",
   send_unknown: "Postmark's answer did not come back, so it may have been sent — check Postmark's activity before sending again.",
   send_partial: "Postmark refused an address as inactive (an earlier bounce or spam report), so the others on it may have received it — check Postmark's activity before sending again.",
+  // Introductions from Nicole (1 Dec).
+  no_intro_details: "The client has no introduction set up, so there is nothing to send.",
+  no_intro_sender: "Nicole's mailbox can't send on this conversation, and an introduction only ever goes from her — introduce by hand.",
+  intro_incomplete: "The introduction would go out with a gap, so it was held for a person — introduce by hand.",
+  team_replied: "Someone replied to the agent after their message, so it was left to the team — introduce by hand if it should go.",
+  later_reply_intro: "Later replies aren't forwarded for clients introduced by Nicole — they are copied on the conversation.",
+  intro_send_failed: "EmailBison refused it — nothing was sent.",
+  intro_send_unknown: "EmailBison's answer did not come back, so it may have been sent — check the conversation before sending again.",
 };
 
 /** A send with no answer recorded after this long is reported as such (the record is never retried by itself). */
@@ -109,6 +126,7 @@ export type LineTone = "sent" | "practice" | "waiting" | "stopped" | "problem";
  * if it were this morning. Times are Eastern, as everywhere in the OS.
  */
 export function relayLine(r: RelayRecordView, today?: string | null): { tone: LineTone; text: string } {
+  if (r.delivery === "introduction") return introLine(r, today);
   const who = recipientsPhrase(r.recipients);
   const at = (iso: string | null) => (iso ? ` at ${stamp(iso, today)}` : "");
   const what = r.kind === "follow_up" ? "Later reply" : "Hand-off";
@@ -152,15 +170,58 @@ export function relayLine(r: RelayRecordView, today?: string | null): { tone: Li
   }
 }
 
+/** The same, for an introduction from Nicole: "Introduction sent from Nicole to Angela at 10:42 AM". */
+function introLine(r: RelayRecordView, today?: string | null): { tone: LineTone; text: string } {
+  const who = recipientsPhrase(r.recipients);
+  const at = (iso: string | null) => (iso ? ` at ${stamp(iso, today)}` : "");
+  const brokerage = r.brokerageName ?? "the client";
+  const reason = (r.reason && REASON_TEXT[r.reason]) || r.reason || "";
+  const extra = r.detail ? ` (${r.detail})` : "";
+  switch (r.status) {
+    case "sent":
+      return { tone: "sent", text: `Introduction sent from Nicole to ${who}${at(r.sentAt ?? r.decidedAt)}` };
+    case "practice":
+      return { tone: "practice", text: `Practice — Nicole's introduction to ${who} would have gone${at(r.decidedAt)}. Nothing was sent.` };
+    case "ready":
+      return { tone: "waiting", text: `Introduction to ${brokerage} ready: ${who}${r.practice ? " (practice — nothing will be sent)" : ""}` };
+    case "sending": {
+      const since = Date.parse(r.decidedAt ?? "");
+      const now = Date.parse(today ?? "");
+      if (Number.isFinite(since) && Number.isFinite(now) && now - since > SENDING_STUCK_MS) {
+        return { tone: "problem", text: `Introducing to ${who}${at(r.decidedAt)} — no answer was recorded. Check the conversation; it is never sent again by itself.` };
+      }
+      return { tone: "waiting", text: `Introducing to ${who}…` };
+    }
+    case "held":
+      return { tone: "waiting", text: `Introduction held — ${reason}${extra}` };
+    case "skipped":
+      return { tone: "stopped", text: `No automatic introduction to ${brokerage} — ${reason}${extra}` };
+    case "failed":
+      return {
+        tone: "problem",
+        text: r.reason === "send_unknown" ? `Not confirmed — ${REASON_TEXT.intro_send_unknown}` : `Not sent — ${r.error ?? REASON_TEXT.intro_send_failed}`,
+      };
+    case "bounced":
+      return { tone: "problem", text: `Bounced${at(r.bouncedAt)} — ${r.error ?? who}` };
+  }
+}
+
 /** The DB row → the view (snake_case → camelCase, defensive about types). */
 export function recordView(row: Record<string, unknown>): RelayRecordView {
   const s = (k: string) => (typeof row[k] === "string" && (row[k] as string)) || null;
-  const recipients = Array.isArray(row.recipients)
+  const all = Array.isArray(row.recipients)
     ? (row.recipients as unknown[])
         .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
-        .map((x) => ({ name: typeof x.name === "string" ? x.name : null, email: String(x.email ?? "") }))
+        .map((x) => ({ name: typeof x.name === "string" ? x.name : null, email: String(x.email ?? ""), role: x.role, ours: x.ours === true }))
         .filter((x) => x.email)
     : [];
+  const plain = ({ name, email }: { name: string | null; email: string }) => ({ name, email });
+  // Who it is From decides which it is (introduction.ts storedDelivery, kept import-free here for the browser).
+  const from = s("from_address");
+  const delivery: RelayDelivery = from && !/@leads\.brokerstaffer\.com$/i.test(from.trim()) ? "introduction" : "handoff";
+  const toEntry = all.find((x) => x.role === "to");
+  // A hand-off's recipients are all the client's; an introduction's are the people copied in, minus the agent and our own copy.
+  const recipients = all.filter((x) => x.role !== "to" && !x.ours).map(plain);
   return {
     id: String(row.id ?? ""),
     kind: row.kind === "follow_up" ? "follow_up" : "handoff",
@@ -170,6 +231,9 @@ export function recordView(row: Record<string, unknown>): RelayRecordView {
     brokerageName: s("brokerage_name"),
     campaignName: s("campaign_name"),
     recipients,
+    delivery,
+    to: delivery === "introduction" && toEntry ? plain(toEntry) : null,
+    copied: delivery === "introduction" ? all.filter((x) => x.role === "cc").map(plain) : [],
     practice: row.practice !== false,
     trigger: s("trigger"),
     subject: s("subject"),

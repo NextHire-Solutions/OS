@@ -233,8 +233,11 @@ test("with the second switch on, the same reply is held: this is what it would t
 test("the switch on, another client with no pay per lead: never held, however many", async () => {
   seed();
   for (const n of ["Una", "Vic", "Wes"]) agent(n, 10, { portal: OTHER_PORTAL, campaign: OTHER_CAMPAIGN });
-  const r = await relay.sweepBrokerageRelay(NOW, deps(CAPS_ON));
-  // Since 30 Nov a client not on pay per lead never gets a live hand-off (its introductions go from Nicole): practised.
+  // Nicole's mailbox, as the relay would find it: the conversation is then decided as an introduction from her.
+  const nicole = { email: "nicole.c@brokerstaffer.com", channelId: "chan-nicole", name: "Nicole Collins", problem: null };
+  const r = await relay.sweepBrokerageRelay(NOW, { ...deps(CAPS_ON), introSender: async () => nicole });
+  // A client not on pay per lead gets an introduction from Nicole (1 Dec), never held over a cap: practised here, as
+  // its server switch (OS_AUTO_INTRO_LIVE_SEND) is off.
   assert.deepEqual(r.outcomes, { practice: 3 });
   assert.deepEqual(db.rows("os_cap_held_leads"), []);
 });
