@@ -22,7 +22,7 @@ export async function SettingsBrokerageRelay() {
   return (
     <SettingsPageShell
       title="Brokerage hand-off"
-      description="When a reply is marked Interested (or Meetings Booked), the agent's own reply goes to the right people at the brokerage their campaign belongs to — from “Agent via BrokerStaffer”, replies straight to the agent. Starts in practice: everything is checked and recorded, nothing is sent."
+      description="When a reply is marked Interested (or Meetings Booked), the client its campaign belongs to hears about it: clients not on pay per lead get the introduction from Nicole (the Introduce button's email), clients on pay per lead get the agent's own reply from “Agent via BrokerStaffer”. A client switched on starts in practice: everything is checked and recorded, nothing is sent."
     >
       <BrokerageRelaySettings initial={overview} />
     </SettingsPageShell>
