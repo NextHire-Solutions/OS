@@ -14,7 +14,7 @@
  *     with a copied session can send the same headers (browsers forbid only
  *     PAGE scripts from setting them), so it is a first line, not the wall;
  *   - limits per person, keyed by the signed-in email — for our own team
- *     only: requests a minute, and agent rows served a day. Clients are never
+ *     only: requests a minute (no daily agent cap since 3 Dec). Clients are never
  *     refused for how much they read (21 Oct, see LIMITS); their use is
  *     counted in the database and alerted on in the OS instead
  *     (lib/portal-usage/usage.ts, migration 0038);
@@ -39,7 +39,11 @@ export type GuardRole = "staff" | "client";
  * portal's own pages may ask, and one search goes 1,000 agents deep.
  */
 export const LIMITS: Record<GuardRole, { perMinute: number; rowsPerDay: number; reportsPerDay: number; chatsPerDay: number; billingPerDay: number }> = {
-  staff: { perMinute: 120, rowsPerDay: 60_000, reportsPerDay: 500, chatsPerDay: 300, billingPerDay: 50 },
+  /*
+   * rowsPerDay: none since 3 Dec (the user: "remove the cap"). Gabriel works through every client's Market in a day
+   * (162,496 agents on 2 Dec over 16 portals) and was stopped at 60,000. Staff are still held to 120 requests a minute.
+   */
+  staff: { perMinute: 120, rowsPerDay: Infinity, reportsPerDay: 500, chatsPerDay: 300, billingPerDay: 50 },
   client: { perMinute: Infinity, rowsPerDay: Infinity, reportsPerDay: Infinity, chatsPerDay: Infinity, billingPerDay: Infinity },
 };
 

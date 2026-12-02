@@ -34,16 +34,13 @@ test("requests a minute (staff): the limit refuses, and a minute later it lets t
   assert.equal(admit("amy@brokerstaffer.com", "staff", "market", own, T0 + 100).ok, true, "one person's limit is not another's");
 });
 
-test("agents served a day (staff): past the day's rows, refused until the next day", () => {
+test("agents served a day (staff): no daily cap since 3 Dec (the user: \"remove the cap\")", () => {
   resetGuard();
   const who = "eddy@brokerstaffer.com";
-  served(who, "market", LIMITS.staff.rowsPerDay - 50, T0);
-  assert.equal(admit(who, "staff", "market", own, T0 + 1_000).ok, true);
-  served(who, "market", 50, T0 + 1_000);
-  const over = admit(who, "staff", "market", own, T0 + 2_000);
-  assert.equal(over.ok === false && over.reason, "rows-per-day");
-  assert.equal(admit(who, "staff", "report", own, T0 + 2_000).ok, true, "reports count apart");
-  assert.equal(admit(who, "staff", "market", own, T0 + 24 * 3_600_000 + 5_000).ok, true, "the next day");
+  assert.equal(LIMITS.staff.rowsPerDay, Infinity);
+  served(who, "market", 500_000, T0);
+  assert.equal(admit(who, "staff", "market", own, T0 + 1_000).ok, true, "half a million agents in a day still served");
+  assert.equal(LIMITS.staff.perMinute, 120, "the per-minute limit stays");
 });
 
 test("a CLIENT is never refused for how much they read — only alerted on in the OS (21 Oct, the user)", () => {
