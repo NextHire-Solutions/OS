@@ -2135,8 +2135,9 @@ is refused by the server and noticed (`lib/crm-preview/data-guard.ts`, tests
 - only the page's own fetch is served — a request without the browser's
   same-origin fetch headers (curl, a script, a scraping tool, even one holding
   a copied session cookie) gets 403; signed out gets 401 at the proxy;
-- per person, for our own team: requests a minute and agent rows a day
-  (120/min, 60,000/day). **Clients are never refused for how much they read**
+- per person, for our own team: requests a minute (120/min). The staff
+  cap of 60,000 agents a day was removed 3 Dec (the user: "remove the cap")
+  after it stopped Gabriel mid-way through his clients. **Clients are never refused for how much they read**
   (21 Oct, the user: "we should not pause any funtionality in the client
   portal. just alert in OS should work") — see *Usage alerts* below;
 - one search goes 1,000 agents deep at most (`MAX_ROWS`, 20 pages of 50) —
