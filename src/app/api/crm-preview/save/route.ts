@@ -4,7 +4,7 @@ import { crmViewerOf } from "@/lib/crm-preview/viewer";
 import { guardRole, mayOpenPortal, mayWritePortal } from "@/lib/crm-preview/viewer-rules";
 import { admit, NO_STORE_HEADERS } from "@/lib/crm-preview/data-guard";
 import { DEMO_PORTAL_ID, demoAction, isDemoPortal, moveAgents, runDemoAction, type DemoResult } from "@/lib/crm-preview/demo";
-import { MAX_MOVE, marketAction, type MarketAction } from "@/lib/crm-preview/demo-market";
+import { MAX_MOVE, marketAction, withoutExcept, type MarketAction } from "@/lib/crm-preview/demo-market";
 import { invalidatePortalLists, marketContext, matchingIds } from "@/lib/crm-preview/market";
 import { parseMarketQuery } from "@/lib/crm-preview/market-model";
 import { runPortalAction } from "@/lib/crm-preview/portal-save";
@@ -93,7 +93,8 @@ async function runDemoMarketMove(a: MarketAction, who: string): Promise<DemoResu
       return { ok: false, status: 409, error: `That's ${found.total.toLocaleString("en-US")} agents — narrow the filters to ${MAX_MOVE.toLocaleString("en-US")} or fewer to move them all at once.` };
     }
     if (!found.ids.length) return { ok: false, status: 404, error: "No agents match these filters." };
-    ids = found.ids;
+    ids = withoutExcept(found.ids, a.except);
+    if (!ids.length) return { ok: false, status: 404, error: "Every matching agent was unticked." };
   }
   return moveAgents(createAdminSupabase(), ids, a.to, who, { onlyUnlisted: a.onlyUnlisted, dncOnly: a.to === "Not on a list" && !!a.dncOnly });
 }

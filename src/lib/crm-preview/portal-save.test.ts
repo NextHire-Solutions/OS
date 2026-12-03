@@ -605,6 +605,20 @@ test("Market: no limit onto any list (24 Nov, Sankalp) — every agent that matc
   assert.equal(fake.rows("os_demo_prospects").filter((x) => x.portal_id === PORTAL).length, 2345, "all 2,345 onto Prospects, in parts");
 });
 
+test("Market: Select all less the agents unticked after it (3 Dec, Gabriel) — only those left out", { skip }, async () => {
+  seed();
+  agentDb = Array.from({ length: 30 }, (_, i) => agent(`u${i}`, `Untick Agent ${i}`, [`untick${i}@x.test`, null]));
+  matching = { ids: agentDb.map((a) => a.id), total: 30 };
+  okResult(await run({ type: "market.moveAll", list: "market", query: "", to: "Prospects", except: ["u3", "u17"] }));
+  const on = fake.rows("os_demo_prospects").filter((x) => x.portal_id === PORTAL).map((x) => String(x.agent_id)).sort();
+  assert.equal(on.length, 28, "28 of 30");
+  assert.ok(!on.includes("u3") && !on.includes("u17"), "the two unticked ones stayed off");
+  // Every one unticked: nothing moves, and it says why.
+  const none = await run({ type: "market.moveAll", list: "market", query: "", to: "Prospects", except: agentDb.map((a) => a.id) });
+  assert.equal(none.ok, false);
+  assert.match(String((none as { error?: string }).error), /Every matching agent was unticked/);
+});
+
 test("Market: a Select all of tens of thousands onto the DNC List answers in seconds — never a scan of the list per agent (the server's one thread held for minutes)", { skip }, async () => {
   seed();
   const N = 50_000;

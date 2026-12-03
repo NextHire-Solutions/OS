@@ -41,7 +41,7 @@ import * as teamCsvRoute from "@/lib/tools/master-inbox/portal-routes/team/csv/r
 import * as fubRoute from "@/lib/tools/master-inbox/portal-routes/followup-boss/route";
 
 import { demoAction, DNC_EMAIL_NEEDED, imported, introAt, saveOffer, type Db, type DemoAction, type DemoResult } from "./demo";
-import { agentsByIds, copiesOf, demoProspectIds, emailsOf, lower, marketAction, type AgentRow, type MarketAction } from "./demo-market";
+import { agentsByIds, copiesOf, demoProspectIds, emailsOf, lower, marketAction, withoutExcept, type AgentRow, type MarketAction } from "./demo-market";
 import { campaignProspectsAmong, forgetClientSet, marketContext, matchingIds } from "./market";
 import { parseMarketQuery, personKey } from "./market-model";
 
@@ -701,7 +701,9 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
     const found = await matchingIds(ctx, { ...parseMarketQuery(new URLSearchParams(a.query)), list: a.list }, Number.POSITIVE_INFINITY);
     if ("unavailable" in found) return { ok: false, status: 409, error: found.unavailable };
     if (!found.ids.length) return { ok: false, status: 404, error: "No agents match these filters." };
-    ids = found.ids;
+    // Less the agents unticked after "Select all" (3 Dec).
+    ids = withoutExcept(found.ids, a.except);
+    if (!ids.length) return { ok: false, status: 404, error: "Every matching agent was unticked." };
   }
 
   // Looked up four parts at a time: a Select all can be tens of thousands.
