@@ -301,7 +301,11 @@ test("the Demo's save path imports nothing that reaches outside the database; th
   assert.deepEqual(importsOf(demo).filter((i) => !demoAllowed.includes(i)), [], "demo.ts: only the database and the preview's own checks");
   assert.doesNotMatch(demo, /\bfetch\(|import\(/, "demo.ts: no outside requests, no dynamic imports");
   const dm = read("src/lib/crm-preview/demo-market.ts");
-  assert.deepEqual(importsOf(dm).filter((i) => !["server-only", "zod", "@/lib/tools/assistant/read-only", "@/lib/tools/corofy/supabase", "./demo", "./market-model"].includes(i)), [], "demo-market.ts: the agent database read-only, nothing else");
+  assert.deepEqual(importsOf(dm).filter((i) => !["server-only", "zod", "@/lib/tools/assistant/read-only", "@/lib/tools/corofy/supabase", "./demo", "./market-model", "./bulk-read"].includes(i)), [], "demo-market.ts: the agent database read-only, nothing else");
+  // bulk-read.ts (3 Dec): pure helpers for reading big lists — no imports, no requests of its own.
+  const br = read("src/lib/crm-preview/bulk-read.ts");
+  assert.deepEqual(importsOf(br), [], "bulk-read.ts imports nothing");
+  assert.doesNotMatch(br, /\bfetch\(|import\(|getCorofySupabase|createClient/, "bulk-read.ts: no requests of its own");
   assert.match(dm, /const agentDb = \(\) => readOnly\(getCorofySupabase\(\)\);/, "the agent database only through the read-only wrapper");
 
   // The save route: who first; a portal they may not open — nothing; may not change — read-only; then the save.

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { readOnly } from "@/lib/tools/assistant/read-only";
 import { getCorofySupabase } from "@/lib/tools/corofy/supabase";
 
+import { newestFirst, parts, pooled, readAllPages } from "./bulk-read";
 import type { Db, Res } from "./demo";
 import { personKey, type ListName, type MarketQuery, type PlaceKind } from "./market-model";
 
@@ -84,31 +85,43 @@ export interface AgentRow {
 }
 const AGENT_COLS = "id, full_name, preferred_email, enriched_email, enriched_email_status, source_email_agent_provided:source_ids->agent_provided->>email, source_email_courted:source_ids->courted->>email, source_email_zillow:source_ids->zillow->>email, source_email_realtor:source_ids->realtor->>email, preferred_phone, brand, office_name, title, office_city, office_county, home_city, home_county, most_transacted_city, most_transacted_county, office_zip, most_transacted_zip, office_state, home_state, transacted_state, sales_volume, units, avg_sale_price, est_time_in_industry_months";
 
-/** Agents by id, in chunks the gateway's URL limit allows. */
+/*
+ * Agents by id, in parts the gateway's URL limit allows (~16 KB, about 400 ids; 250 leaves room for the columns),
+ * eight parts at once (3 Dec: one after another, Keyes's 84,386 prospects took ~4 minutes — eight at once answer in
+ * the time of one). In the parts' order.
+ */
+const BY_ID_PART = 250;
+const BY_ID_AT_ONCE = 8;
 export async function agentsByIds(ids: readonly string[]): Promise<AgentRow[]> {
-  const out: AgentRow[] = [];
-  for (let i = 0; i < ids.length; i += 150) {
-    const { data, error } = await agentDb().from("agents").select(AGENT_COLS).in("id", ids.slice(i, i + 150));
+  const got = await pooled(parts(ids, BY_ID_PART).map((part) => async () => {
+    const { data, error } = await agentDb().from("agents").select(AGENT_COLS).in("id", part);
     if (error) throw new Error(`agents: ${error.message}`);
-    out.push(...((data ?? []) as unknown as AgentRow[]));
-  }
-  return out;
+    return (data ?? []) as unknown as AgentRow[];
+  }), BY_ID_AT_ONCE);
+  return got.flat();
 }
 
 export const missingTable = (r: Res) => !!r.error && /os_demo_prospects|does not exist|schema cache|PGRST205/i.test(r.error.message);
 export const PROSPECTS_MIGRATION = "The Demo Portal's Prospects need migration 0041_demo_prospects.sql run first.";
 
-/** The Demo Portal's prospects (agent ids), or null before migration 0041. */
+/*
+ * A portal's prospects (agent ids) — the Demo's, or the ones a real client moved there — newest first; null before
+ * migration 0041. Read in the table's own key order (portal_id, agent_id), six pages at once, then put newest first
+ * here (3 Dec: ordered by added_at in the database, every page sorted the whole list again — 0.66 s a page, ~56 s
+ * for Keyes's 84,386 — and the pages came one after another). The order is exactly the old query's (bulk-read.ts
+ * newestFirst).
+ */
 export async function demoProspectIds(db: Db, portalId: string): Promise<string[] | null> {
-  const out: string[] = [];
-  for (let from = 0; ; from += 1000) {
-    const r: Res = await db.from("os_demo_prospects").select("agent_id").eq("portal_id", portalId).order("added_at", { ascending: false }).order("agent_id", { ascending: true }).range(from, from + 999);
+  const rows = await readAllPages(async (from, to) => {
+    const r: Res = await db.from("os_demo_prospects").select("agent_id, added_at").eq("portal_id", portalId).order("agent_id", { ascending: true }).range(from, to);
     if (missingTable(r)) return null;
     if (r.error) throw new Error(`os_demo_prospects: ${r.error.message}`);
-    const rows = (r.data ?? []) as Array<{ agent_id: string }>;
-    out.push(...rows.map((x) => x.agent_id));
-    if (rows.length < 1000) return out;
-  }
+    return (r.data ?? []) as Array<{ agent_id: string; added_at: string | null }>;
+  });
+  if (rows === null) return null;
+  // A row added while the pages were read can shift a page and be met twice: each agent once.
+  const seen = new Set<string>();
+  return newestFirst(rows).map((x) => x.agent_id).filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
 }
 
 /** The addresses Market kept for the agents it moved onto a portal's DNC List (os_market_dnc_emails, migration 0044) — never on the list itself. */
