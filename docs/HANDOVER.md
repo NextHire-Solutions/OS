@@ -277,9 +277,16 @@ fix/portal-prospects-select-protect 7a605b9; on main as 1df427d)** after the 14:
 only: Keyes Prospects 200, 84,827 total, 38 s cold then 2.1 s; the live page scripts carry `keepListed`, the lock
 tooltips and the Select all strings; logs clean.
 
-**Open.** Keyes's 84,386 moved agents feed its two active campaigns (#1437, #1438) through the Prospects ↔ campaign
-sync: 1,733 in, 82,576 waiting at 14:28 UTC. Asked whether that was intended; stopping Keyes's queue needs an env change
-and a restart, on the user's word only.
+**Keyes's campaign adds are HELD (3 Dec 17:47 UTC).** The 84,386 moved agents were feeding Keyes's two active
+campaigns (#1437, #1438) through the Prospects ↔ campaign sync. Gabriel: "stop the remaining prospects from being added
+to the campaigns. I'll review and update the prospect list with a more targeted focus." The user chose to hold, not
+cancel. 2,176 went in and stay; the 82,104 waiting adds (`os_prospect_sync`, Keyes portal, action add, status pending)
+had `next_try_at` set to 2099-01-01 with detail "Held at the client's request (3 Dec)…". The run only takes rows that
+are due, so they wait. No code or env change, no restart; other portals untouched. Backup of each row's previous
+`next_try_at`/detail: `~/keyes-hold-backup-2026-12-03T17-47-32-028Z.json` on the user's Mac. New prospects Gabriel adds
+go in as normal. **To release** (only when the user says so): set `next_try_at` to null on Keyes's pending add rows with
+`next_try_at >= 2099-01-01`. The run then lets the list decide per agent: agents still on Prospects are added and agents
+taken off are skipped ("Not on Prospects — not added").
 
 ---
 
