@@ -689,8 +689,10 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
   const toProspects = a.to === "Prospects";
   // The Setup wizard's picks (recorded for the campaign as "setup"): a client's only while its setup isn't finished.
   const setup = !!a.setup && toProspects && (role === "staff" || !(await setupFinished(C)));
-  // To Prospects, only agents on none of the client's lists (a DNC or My Agents entry is never undone from here).
-  const unlistedOnly = a.onlyUnlisted || toProspects;
+  // To Prospects, only agents on none of the client's lists (a DNC or My Agents entry is never undone from here). From
+  // Market and Prospects (`keepListed`, 3 Dec), the same for every list: My Agents, DNC and pipeline agents stay put.
+  const keepListed = !!a.keepListed;
+  const unlistedOnly = a.onlyUnlisted || toProspects || keepListed;
   let ids: string[];
   if (a.type === "market.move") {
     ids = a.ids;
@@ -730,8 +732,10 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
     const listedNames = new Set(people.filter((x) => !lower(x.email)).map((x) => personKey(x.name)).filter((k) => k.length >= 5));
     const domains = new Set(dnc.filter((d) => d.kind === "company").map((d) => lower(d.domain).replace(/^@/, "")).filter(Boolean));
     agents = agents.filter((ag) => !emailsOf(ag).some((e) => listedEmails.has(e) || domains.has(e.split("@")[1] ?? "")) && !listedNames.has(personKey(ag.full_name)));
-    if (!agents.length) return { ok: true, message: "They're all on My Agents, your DNC List or your pipeline already — left out, as always." };
+    if (!agents.length) return { ok: true, message: keepListed && !toProspects ? STAY_ALL : "They're all on My Agents, your DNC List or your pipeline already — left out, as always." };
   }
+  // How many of them stayed where they are (said after the move, so nobody thinks they moved).
+  const stayed = keepListed && !toProspects ? asked - agents.length : 0;
 
   if (toProspects) {
     // Already there: left as it was (who added it, and when).
@@ -949,5 +953,12 @@ async function moveAgents({ client, token }: Portal, a: MarketAction, who: strin
   }
 
   console.info(JSON.stringify({ tag: "[crm-preview] market move", who, client: C, to: a.to, dncOnly, agents: agents.length, copies: off.length - agents.length, added: adding.length, offMine: offMine.length, offDnc: offDnc.length }));
-  return { ok: true, message: dncOnly ? `${who1} taken off your DNC List.` : a.to === "Not on a list" ? `${who1} taken off every list.` : `${who1} moved to ${a.to}.` };
+  const done = dncOnly ? `${who1} taken off your DNC List.` : a.to === "Not on a list" ? `${who1} taken off every list.` : `${who1} moved to ${a.to}.`;
+  return { ok: true, message: stayed ? `${done} ${stayedLine(stayed)}` : done };
+}
+
+/* Market's moves leave My Agents, DNC and pipeline agents alone (3 Dec): said so, with where to change them. */
+const STAY_ALL = "Nothing changed: they're on My Agents, your DNC List or your Pipeline. Change them on that page.";
+export function stayedLine(n: number): string {
+  return `${n.toLocaleString("en-US")} on My Agents, your DNC List or your Pipeline stayed there. Change ${n === 1 ? "it" : "them"} on that page.`;
 }

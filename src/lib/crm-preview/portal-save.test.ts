@@ -619,6 +619,75 @@ test("Market: Select all less the agents unticked after it (3 Dec, Gabriel) — 
   assert.match(String((none as { error?: string }).error), /Every matching agent was unticked/);
 });
 
+test("Market protection (3 Dec, Gabriel): from Market, agents on My Agents, the DNC List or the pipeline stay exactly where they are — to every list, one by one or Select all; the rest move", { skip }, async () => {
+  const setUp = () => {
+    seed();
+    agentDb = [
+      agent("k1", "My Agent", ["my.agent@x.test", null]), // on My Agents, by email
+      agent("k2", "Big Co Agent", ["sam@bigco.test", null]), // on the DNC List, by company domain
+      agent("k3", "Mine", ["mine@x.test", null]), // in the pipeline, by email
+      agent("k4", "Already Introduced", ["intro@x.test", null]), // in the pipeline, by name (its entry has no email)
+      agent("k5", "Free Agent", ["free@x.test", null]), // on no list
+      agent("k6", "Prospect Agent", ["prospect@x.test", null]), // on Prospects
+    ];
+    fake.seed("os_demo_prospects", [{ portal_id: PORTAL, agent_id: "k6", added_by: "x" }, { portal_id: OTHER, agent_id: "k1", added_by: "x" }]);
+    matching = { ids: agentDb.map((x) => x.id), total: agentDb.length };
+  };
+  const lists = () => ({
+    mine: fake.rows("client_agents").filter((x) => x.client_id === PORTAL).map((x) => String(x.name)).sort(),
+    dnc: fake.rows("client_dnc_entries").filter((x) => x.client_id === PORTAL).map((x) => String(x.name)).sort(),
+    pipeline: fake.rows("client_pipeline_entries").filter((x) => x.client_id === PORTAL).map((x) => `${x.lead_name}:${x.stage}`).sort(),
+    prospects: fake.rows("os_demo_prospects").filter((x) => x.portal_id === PORTAL).map((x) => String(x.agent_id)).sort(),
+  });
+  const message = (r: DemoResult) => (r.ok ? r.message ?? "" : `error: ${r.error}`);
+  const listed = ["k1", "k2", "k3", "k4"];
+
+  // Only listed agents, to any list: nothing at all changes, and it says where they are changed.
+  setUp();
+  const before = lists();
+  assert.deepEqual(before.mine, ["My Agent"]);
+  for (const to of ["Not on a list", "DNC List", "My Agents"] as const) {
+    const r = await run({ type: "market.move", ids: listed, to, keepListed: true });
+    okResult(r);
+    assert.equal(message(r), "Nothing changed: they're on My Agents, your DNC List or your Pipeline. Change them on that page.", to);
+    assert.deepEqual(lists(), before, `${to}: every list as it was`);
+  }
+  // One row's agent (the row menu): the same.
+  okResult(await run({ type: "market.move", ids: ["k1"], to: "Not on a list", keepListed: true }));
+  assert.deepEqual(lists(), before, "My Agent still on My Agents");
+
+  // Listed and unlisted together: only the unlisted move, and the rest are named as having stayed.
+  const r = await run({ type: "market.move", ids: [...listed, "k5", "k6"], to: "DNC List", keepListed: true });
+  okResult(r);
+  assert.equal(message(r), "2 agents moved to DNC List. 4 on My Agents, your DNC List or your Pipeline stayed there. Change them on that page.");
+  const after = lists();
+  assert.deepEqual(after.mine, ["My Agent"], "My Agent not moved onto the DNC List");
+  assert.deepEqual(after.dnc, ["Big Co", "Free Agent", "Prospect Agent"]);
+  assert.deepEqual(after.pipeline, before.pipeline, "the pipeline untouched");
+  assert.deepEqual(after.prospects, [], "the prospect went to the DNC List, off Prospects");
+
+  // Select all (less one unticked), off every list: the prospect comes off Prospects; the listed stay; the unticked stays.
+  setUp();
+  const r2 = await run({ type: "market.moveAll", list: "market", query: "", to: "Not on a list", keepListed: true, except: ["k5"] });
+  okResult(r2);
+  assert.equal(message(r2), "Prospect Agent taken off every list. 4 on My Agents, your DNC List or your Pipeline stayed there. Change them on that page.");
+  assert.deepEqual(lists(), { ...before, prospects: [] });
+  assert.deepEqual(fake.rows("os_demo_prospects").filter((x) => x.portal_id === OTHER).map((x) => x.agent_id), ["k1"], "another portal's untouched");
+
+  // Select all onto My Agents: one agent on the list says so in the singular.
+  setUp();
+  const r3 = await run({ type: "market.moveAll", list: "market", query: "", to: "My Agents", keepListed: true, except: ["k2", "k3", "k4", "k5"] });
+  okResult(r3);
+  assert.equal(message(r3), "Prospect Agent moved to My Agents. 1 on My Agents, your DNC List or your Pipeline stayed there. Change it on that page.");
+  assert.deepEqual(lists().mine, ["My Agent", "Prospect Agent"]);
+
+  // Without the flag (the Setup wizard's own My Agents and DNC steps): as before, the agent moves from list to list.
+  setUp();
+  okResult(await run({ type: "market.move", ids: ["k1"], to: "DNC List" }));
+  assert.deepEqual(lists().mine, [], "Setup's DNC step still takes an agent off My Agents");
+  assert.ok(lists().dnc.includes("My Agent"));
+});
+
 test("Market: a Select all of tens of thousands onto the DNC List answers in seconds — never a scan of the list per agent (the server's one thread held for minutes)", { skip }, async () => {
   seed();
   const N = 50_000;
