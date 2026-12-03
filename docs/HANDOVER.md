@@ -247,6 +247,42 @@ recommendation to revoke the secrets stored in Railway.
 
 ---
 
+## 0.37 Client portal: big Prospects lists load, Select all leave-out, Market protection — 3 December
+
+**The asks (Gabriel, 3 Dec).** (1) "The Keyes portal: I added a large number of new prospects, and now the Prospects
+section isn't loading." (2) "When selecting all agents in a list, clicking on an individual agent to deselect them
+clears the entire selection." (3) "Could we prevent agents already in My Agents, DNC, or the Pipeline from having their
+status removed directly from the Market section?" Earlier the same day the staff daily agent cap was removed
+(data-guard.ts staff `rowsPerDay: Infinity`, Railway 6b1bacd0); clients were never capped.
+
+**What changed.**
+- **Big lists load** (`lib/crm-preview/bulk-read.ts`, new): Keyes moved 84,386 agents to Prospects in one click and the
+  page read everything one request after another (minutes). Now the moved-prospects list is read in waves of pages
+  (order rebuilt exactly as `added_at desc, agent_id`), agents by id 250 a request, 8 at once, and remembered **by
+  agent** (`agentMemory`: an agent is read once; a growing list reads only its new agents; after 10 minutes served as
+  it was while read again in the background; at most 200,000). Measured live: first load 38 s, then about 2 s.
+- **Select all, then untick** (`market.tsx`, `setup.tsx`): after Select all, unticking leaves out only that agent;
+  sent as `except` (at most 5,000, `MAX_EXCEPT` in market-model.ts) on `market.moveAll`, taken out on the server
+  (`withoutExcept`, demo-market.ts). Count reads "X of Y selected". Market, Prospects and every Setup step.
+- **Market protection** (`keepListed` on `market.move` / `market.moveAll`): every move from Market and Prospects leaves
+  agents on My Agents, the DNC List or the pipeline exactly where they are (same matching as the List column:
+  email, name without email, DNC company domain). The answer says how many stayed and to change them on that page.
+  Their row's list shows a shield and no menu. The Setup wizard's own My Agents and DNC steps do not send it and
+  change those lists as before. "Remove from all lists" from Market therefore only ever takes agents off Prospects.
+
+**Verified.** 492 portal tests (new: bulk-read.test.ts, Select all less unticked, Market protection to every list,
+one by one and Select all); type check clean. One unrelated failure in the full suite (client-health
+cycle-pause.test.ts, fixture cycle ended 1 Dec; fails on main too). **LIVE 3 Dec 14:38 UTC (Railway 52a3a472, branch
+fix/portal-prospects-select-protect 7a605b9; on main as 1df427d)** after the 14:30 Client Health slot. Live check, read
+only: Keyes Prospects 200, 84,827 total, 38 s cold then 2.1 s; the live page scripts carry `keepListed`, the lock
+tooltips and the Select all strings; logs clean.
+
+**Open.** Keyes's 84,386 moved agents feed its two active campaigns (#1437, #1438) through the Prospects ↔ campaign
+sync: 1,733 in, 82,576 waiting at 14:28 UTC. Asked whether that was intended; stopping Keyes's queue needs an env change
+and a restart, on the user's word only.
+
+---
+
 ## 0.36 Automatic introductions from Nicole — 1 December
 
 **The ask (the client, 1 Dec):** "We need automatic introductions for all non-Pay Per Lead clients to always be sent
