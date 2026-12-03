@@ -1258,7 +1258,9 @@ test("a portal's Prospects are read page by page in one fixed order — rows sav
   okResult(await run({ type: "market.move", ids: ["a2"], to: "Not on a list" }));
   fake.failWhen = null;
   assert.ok(orders.length > 0);
-  assert.ok(orders.every((o) => /^added_at\.desc,agent_id\.asc$/.test(o)), `ordered by a unique tie-break too: ${orders.join(" | ")}`);
+  // Since 3 Dec by the table's own key alone (agent_id is unique on a portal), several pages at once, then put newest
+  // first in the server (bulk-read.ts newestFirst — the same order, tested there): a page never skips or repeats one.
+  assert.ok(orders.every((o) => /^agent_id\.asc$/.test(o)), `ordered by a unique key: ${orders.join(" | ")}`);
 });
 
 /* A domain block is the whole sending workspace's, not one client's: gmail.com would stop every Gmail agent for every client (5 Nov). */

@@ -10,6 +10,7 @@ import { loadAgentEntries, loadDncEntries, loadPipelineEntries } from "@/lib/too
 import { DEMO_MARKET_MLS, DEMO_PORTAL_ID, isDemoPortal } from "@/lib/crm-preview/demo";
 import { searchMarket } from "@/lib/crm-preview/market-engine";
 import { loadMarketZips, marketFromMemory, requestNameOrder, requestPriceProof } from "@/lib/crm-preview/market-memory";
+import { agentMemory, parts, pooled, readAllPages } from "@/lib/crm-preview/bulk-read";
 import { agentsByIds, demoProspectIds, dncAddresses, filterProspects, marketDncEmails, mergeProspects, placeOf, PROSPECTS_MIGRATION, shownProspects, sortProspects, type AgentRow } from "@/lib/crm-preview/demo-market";
 
 import {
@@ -50,18 +51,6 @@ async function search(filters: Record<string, unknown>, limit: number, offset = 
   return { rows: d?.data ?? [], total: Number(d?.totalCount) || 0, salesVolume: Number(d?.salesVolumeTotal) || 0 };
 }
 
-/** At most `n` at once — the agent database is shared with the live apps. */
-async function pooled<T>(jobs: Array<() => Promise<T>>, n = 4): Promise<T[]> {
-  const out = new Array<T>(jobs.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, async () => {
-    while (next < jobs.length) {
-      const i = next++;
-      out[i] = await jobs[i]();
-    }
-  }));
-  return out;
-}
 
 const mlsRows = ttlCache(async (): Promise<MlsRow[]> => {
   const { data, error } = await agentDb().from("mls").select("id, code, name, aliases");
@@ -177,7 +166,7 @@ export function unavailable(ctx: MarketContext, list: "market" | "prospects"): s
  * client's set is first read, the page's agents are looked up directly, as
  * before. Never more than one read per client at a time.
  */
-type ClientSet = { ids: Set<string> | null; at: number; loading: boolean; gen?: number };
+type ClientSet = { ids: Set<string> | null; at: number; loading: boolean; gen?: number; read?: Promise<Set<string>> };
 const CLIENT_SET_MS = 10 * 60_000;
 function clientSets(): Record<string, ClientSet> {
   const g = globalThis as unknown as Record<string, Record<string, ClientSet>>;
@@ -189,14 +178,14 @@ async function readClientSet(orchClientId: string): Promise<Set<string>> {
   const { data: probe, error: pErr } = await db.from("v_agent_campaigns").select("agent_id").eq("client_id", orchClientId).limit(1);
   if (pErr) throw new Error(pErr.message);
   const table = (probe ?? []).length ? "v_agent_campaigns" : "orch_client_leads";
-  const ids = new Set<string>();
-  for (let from = 0; from < 2_000_000; from += 1000) {
-    const { data, error } = await db.from(table).select("agent_id").eq("client_id", orchClientId).not("agent_id", "is", null).order("agent_id", { ascending: true }).range(from, from + 999);
+  // Four pages at once (3 Dec: Keyes's 47,794 campaign records were 48 pages one after another, ~9 s).
+  const rows = await readAllPages(async (from, to) => {
+    const { data, error } = await db.from(table).select("agent_id").eq("client_id", orchClientId).not("agent_id", "is", null).order("agent_id", { ascending: true }).range(from, to);
     if (error) throw new Error(error.message);
-    const rows = (data ?? []) as Array<{ agent_id: string | null }>;
-    for (const r of rows) if (r.agent_id) ids.add(r.agent_id);
-    if (rows.length < 1000) break;
-  }
+    return (data ?? []) as Array<{ agent_id: string | null }>;
+  }, 1000, 4);
+  const ids = new Set<string>();
+  for (const r of rows ?? []) if (r.agent_id) ids.add(r.agent_id);
   return ids;
 }
 
@@ -208,7 +197,9 @@ function heldClientSet(orchClientId: string, now = Date.now()): Set<string> | nu
     all[orchClientId] = { ids: cur?.ids ?? null, at: cur?.at ?? 0, loading: true, gen };
     // A read the client's records changed under (forgetClientSet) is never kept: it may hold agents just taken off.
     const mine = () => (all[orchClientId]?.gen ?? 0) === gen;
-    void readClientSet(orchClientId)
+    const read = readClientSet(orchClientId);
+    (all[orchClientId] as ClientSet).read = read;
+    void read
       .then((ids) => { if (mine()) all[orchClientId] = { ids, at: Date.now(), loading: false, gen }; })
       .catch(() => { if (mine()) all[orchClientId] = { ids: cur?.ids ?? null, at: cur?.at ?? 0, loading: false, gen }; });
   }
@@ -227,20 +218,36 @@ export function forgetClientSet(orchClientId: string): void {
   all[orchClientId] = { ids: null, at: 0, loading: false, gen: (all[orchClientId]?.gen ?? 0) + 1 };
 }
 
+/*
+ * More agents than this to look up and no held set yet: wait for the client's whole set instead (3 Dec: Keyes's
+ * 84,386 moved prospects were 563 lookups of 150, ~3.5 minutes; its whole set is 48 pages, read four at a time).
+ */
+const WAIT_FOR_SET_OVER = 1500;
+
 async function inClientLists(orchClientId: string, agentIds: string[]): Promise<Set<string>> {
   if (!agentIds.length) return new Set();
   const held = heldClientSet(orchClientId);
   if (held) return new Set(agentIds.filter((id) => held.has(id)));
+  if (agentIds.length > WAIT_FOR_SET_OVER) {
+    const entry = clientSets()[orchClientId];
+    const read = entry?.read;
+    if (read) {
+      const ids = await read.catch(() => null);
+      // Used only if it is still the client's set: one read before agents were taken off (forgetClientSet) is not.
+      if (ids && clientSets()[orchClientId]?.ids === ids) return new Set(agentIds.filter((id) => ids.has(id)));
+    }
+  }
   const db = agentDb();
   const { data: probe } = await db.from("v_agent_campaigns").select("agent_id").eq("client_id", orchClientId).limit(1);
   const table = (probe ?? []).length ? "v_agent_campaigns" : "orch_client_leads";
-  // In parts the gateway's URL limit allows: a client's moved prospects can be hundreds (31 Oct review).
-  const out = new Set<string>();
-  for (let i = 0; i < agentIds.length; i += 150) {
-    const { data, error } = await db.from(table).select("agent_id").eq("client_id", orchClientId).in("agent_id", agentIds.slice(i, i + 150));
+  // In parts the gateway's URL limit allows: a client's moved prospects can be hundreds (31 Oct review); four at once.
+  const got = await pooled(parts(agentIds, 150).map((part) => async () => {
+    const { data, error } = await db.from(table).select("agent_id").eq("client_id", orchClientId).in("agent_id", part);
     if (error) throw new Error(error.message);
-    for (const r of (data ?? []) as Array<{ agent_id: string | null }>) if (r.agent_id) out.add(r.agent_id);
-  }
+    return (data ?? []) as Array<{ agent_id: string | null }>;
+  }), 4);
+  const out = new Set<string>();
+  for (const r of got.flat()) if (r.agent_id) out.add(r.agent_id);
   return out;
 }
 
@@ -284,13 +291,19 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null
 const OWN_LISTS: ReadonlySet<string> = new Set(["My Agents", "DNC List", "In your pipeline"]);
 
 /*
- * The agents of a list kept here (the Demo's prospects, the ones a client moved to Prospects), kept 10 minutes by the
- * list itself — a list that changed is a new key, so a move shows at once. Every page, filter and select-all reads
- * them; read each time, a long list was a dozen queries to the shared agent database a request (31 Oct review).
+ * The agents of a list kept here (the Demo's prospects, the ones a client moved to Prospects). Every page, filter and
+ * select-all reads them; read each time, a long list was a dozen queries to the shared agent database a request
+ * (31 Oct review). Remembered BY AGENT since 3 Dec (bulk-read.ts agentMemory): kept by the whole list, a list of
+ * 84,386 was read again from scratch whenever one agent was added and every 10 minutes, minutes each time. Now each
+ * agent is read once, a moved agent shows at once (only it is read), and after 10 minutes an agent is still served
+ * while it is read again in the background. Shared across the server's bundles; at most 200,000 agents (~1 KB each).
  */
-const agentsOf = ttlCache(async (ids: readonly string[]) => agentsByIds(ids), {
-  ttlMs: 10 * 60_000, key: (ids) => ids.join(","), shared: "crm-preview-listed-agents",
-});
+const agentRows = (() => {
+  const g = globalThis as unknown as { __osCrmListedAgents?: Map<string, { row: AgentRow | null; at: number }> };
+  return (g.__osCrmListedAgents ??= new Map());
+})();
+const listedAgents = agentMemory<AgentRow>((ids) => agentsByIds(ids), { ttlMs: 10 * 60_000, max: 200_000, store: agentRows });
+const agentsOf = (ids: readonly string[]): Promise<AgentRow[]> => listedAgents.get(ids);
 
 /*
  * Prospects kept here rather than in the agent database: the Demo's own (migration 0041), and a real client's with no
