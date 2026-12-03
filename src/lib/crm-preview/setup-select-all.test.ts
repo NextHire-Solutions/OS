@@ -30,7 +30,7 @@ test("Setup › Find your agents: Select all that match sends the filters to My 
   assert.match(s, /if \(!allMarked && ids\.length > MAX_TICKED\)/, "only agents ticked one by one keep the save's limit on named agents — Select all sends the filters");
   assert.match(s, /We'll never email them in any campaign\. This can't be undone\./);
   assert.doesNotMatch(s, /to: "My Agents", setup: true/, "never sent as the setup's pick (that is Prospects only)");
-  assert.match(s, /setAllMarked\(false\), \[tab, q, f\]/, "a new search, filter or tab clears \"all\"");
+  assert.match(s, /setAllMarked\(false\); setUnmarked\(new Set\(\)\); \}, \[tab, q, f\]/, "a new search, filter or tab clears \"all\" and its unticked agents");
   assert.match(s, /Select all \{fmt\(mine\.length\)\}/, "the My Agents tab selects every agent its search shows, for Remove selected");
 });
 
@@ -94,4 +94,23 @@ test("Setup › Who we email: Select all adds every agent that matches — no 10
   assert.match(s2, /type: "market\.moveAll", list: "market", query: sp\.toString\(\), to: "Prospects", setup: true/);
   assert.match(s2, /if \(!allPicked && picked\.size > MAX_TICKED\)/, "only ticks one by one keep the save's limit on named agents");
   assert.match(s2, /window\.confirm\(`Add \$\{who\} to your Prospects/, "asked first, naming how many");
+});
+
+/*
+ * Unticking one agent after "Select all" (3 Dec, Gabriel: "clicking on an individual agent to deselect them clears the
+ * entire selection"): only that agent is left out — sent as `except` — and everyone else that matches stays selected,
+ * in Market and Prospects and in each Setup step. Before, it dropped to the ticked rows of the page on screen.
+ */
+test("after Select all, unticking an agent leaves out only that agent — Market, Prospects and every Setup step", () => {
+  const market = read("../../components/crm-preview/market.tsx");
+  const setup = read("../../components/crm-preview/setup.tsx");
+  assert.match(market, /if \(allPicked\) \{ setLeft\(\(cur\) => withIds\(cur, ids, !on\)\); return; \}/, "Market: the agent is left out, all stays");
+  assert.match(market, /type: "market\.moveAll", list, query: sp\.toString\(\), to, \.\.\.\(left\.size \? \{ except: \[\.\.\.left\] \} : \{\}\)/, "Market: sent as except");
+  assert.match(market, /const selected = allPicked \? Math\.max\(0, total - left\.size\) : picked\.size;/, "Market: the count says so");
+  assert.doesNotMatch(market, /setAllPicked\(false\); setPicked\(\(cur\) => withIds\(withIds\(cur, rowIds, true\)/, "Market: never dropped to this page's rows");
+  assert.match(setup, /if \(allMarked\) \{ setUnmarked\(\(cur\) => withIds\(cur, \[r\.id\], !cur\.has\(r\.id\)\)\); return; \}/, "Setup's My Agents and DNC steps: the agent is left out");
+  assert.equal((setup.match(/if \(allMarked\) \{ setUnmarked\(/g) ?? []).length, 3, "My Agents' tick, the DNC step's tick and its page tick");
+  assert.match(setup, /if \(allPicked\) \{ setLeft\(\(cur\) => withIds\(cur, ids, !on\)\); return; \}/, "Who we email: the same");
+  assert.equal((setup.match(/except: \[\.\.\.(unmarked|left)\]/g) ?? []).length, 3, "every Setup Select all sends its unticked agents");
+  assert.doesNotMatch(setup, /setAllMarked\(false\); setMarked\(\(cur\) => withIds\(withIds\(cur/, "never dropped to this page's rows");
 });

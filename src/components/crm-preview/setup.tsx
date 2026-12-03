@@ -29,7 +29,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { TeamMember } from "@/lib/tools/master-inbox/portals/stages-shared";
 import type { AgentEntry, DncEntry } from "@/lib/tools/master-inbox/portals/portal-data";
 import { abbrevUsd, formatPhone, initials, SETUP_OFFERS, type PortalOffer } from "@/lib/crm-preview/model";
-import { maxPage, SETUP_PAGE_SIZE } from "@/lib/crm-preview/market-model";
+import { MAX_EXCEPT, maxPage, SETUP_PAGE_SIZE } from "@/lib/crm-preview/market-model";
 
 import { csvRowToAgent, csvRowToDnc } from "@/lib/tools/master-inbox/portals/csv";
 
@@ -275,28 +275,32 @@ function AgentsStep({ clientId, agents }: { clientId: string; agents: AgentEntry
    * campaign, for good. On the My Agents tab: every agent matching the search, for Remove selected.
    */
   const [allMarked, setAllMarked] = useState(false);
-  useEffect(() => setAllMarked(false), [tab, q, f]);
+  // Unticked after "Select all": left out, everyone else that matches stays selected (3 Dec, Gabriel; as Market).
+  const [unmarked, setUnmarked] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => { setAllMarked(false); setUnmarked(new Set()); }, [tab, q, f]);
   // As the design draws it: a row is ticked when the agent is on My Agents; ticking or unticking would change the list, so it is inert (except on the Demo, above).
   const onList = (r: { list: string }) => r.list === "My Agents";
-  const isTicked = (r: { id: string; list: string }) => (live && tab === "mine" ? picked.has(r.id) : onList(r) || (live && (allMarked || marked.has(r.id))));
+  const isTicked = (r: { id: string; list: string }) => (live && tab === "mine" ? picked.has(r.id) : onList(r) || (live && (allMarked ? !unmarked.has(r.id) : marked.has(r.id))));
   const ticked = rows.filter(isTicked).length;
-  // Unticking one row while "all" is selected keeps the rest of this page ticked (as Who we email does).
+  // Unticking one row while "all" is selected leaves out only that agent (3 Dec); ticking it again puts it back.
   const pageMarketIds = () => rows.filter((r) => !onList(r)).map((r) => r.id);
   const tick = (r: { id: string; list: string }) => {
     if (tab === "mine") setPicked((cur) => withIds(cur, [r.id], !cur.has(r.id)));
     else if (!onList(r)) {
-      if (allMarked) { setAllMarked(false); setMarked((cur) => withIds(withIds(cur, pageMarketIds(), true), [r.id], false)); return; }
+      if (allMarked) { setUnmarked((cur) => withIds(cur, [r.id], !cur.has(r.id))); return; }
       setMarked((cur) => withIds(cur, [r.id], !cur.has(r.id)));
     }
   };
   const tickAll = () => {
     const ids = rows.filter((r) => tab === "mine" || !onList(r)).map((r) => r.id);
-    if (tab === "market" && allMarked) { setAllMarked(false); setMarked(new Set()); return; }
+    // With "all that match": this page's agents left out, or put back if some were.
+    if (tab === "market" && allMarked) { const page = pageMarketIds(); const allOn = page.every((id) => !unmarked.has(id)); setUnmarked((cur) => withIds(cur, page, allOn)); return; }
     const on = !ids.every((id) => (tab === "mine" ? picked : marked).has(id));
     (tab === "mine" ? setPicked : setMarked)((cur) => withIds(cur, ids, on));
   };
   const selectAllMine = () => setPicked(new Set(mine.map((a) => a.id)));
-  const clearMarked = () => { setMarked(new Set()); setAllMarked(false); };
+  const clearMarked = () => { setMarked(new Set()); setAllMarked(false); setUnmarked(new Set()); };
+  const markAll = () => { setAllMarked(true); setUnmarked(new Set()); };
   // Only ticked agents still in the list (search can hide a ticked one — 22 Oct audit: hidden ticks were deleted too).
   const pickedShown = mine.filter((a) => picked.has(a.id)).map((a) => a.id);
   const removePicked = async () => {
@@ -308,8 +312,9 @@ function AgentsStep({ clientId, agents }: { clientId: string; agents: AgentEntry
   const addMarked = async () => {
     // Every agent ticked, on any page or search (only agents not on My Agents can be ticked) — or all that match.
     const ids = [...marked];
-    const count = allMarked ? total : ids.length;
+    const count = allMarked ? Math.max(0, total - unmarked.size) : ids.length;
     if (!count) { demo.say("Tick the agents on your team first."); return; }
+    if (allMarked && unmarked.size > MAX_EXCEPT) { demo.say(`Untick up to ${fmt(MAX_EXCEPT)} after "Select all" — or narrow the search instead.`, true); return; }
     // No limit (24 Nov, Sankalp: "By select all it should select all agents") — asked first, naming how many. Only
     // agents ticked one by one are sent by name, up to the save's limit (as Who we email); "Select all" sends the filters.
     if (!allMarked && ids.length > MAX_TICKED) { demo.say(`Tick up to ${fmt(MAX_TICKED)} at a time — or filter and use "Select all" for more.`, true); return; }
@@ -319,11 +324,12 @@ function AgentsStep({ clientId, agents }: { clientId: string; agents: AgentEntry
     if (q) sp.set("q", q);
     pickParams(sp, f);
     setAdding(true);
-    const ok = await save(allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "My Agents" } : { type: "market.move", ids, to: "My Agents" });
+    const ok = await save(allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "My Agents", ...(unmarked.size ? { except: [...unmarked] } : {}) } : { type: "market.move", ids, to: "My Agents" });
     setAdding(false);
-    if (ok) { setAdded(new Set(allMarked ? rows.map((r) => r.id) : ids)); clearMarked(); setVersion((v) => v + 1); }
+    if (ok) { setAdded(new Set(allMarked ? rows.filter((r) => !unmarked.has(r.id)).map((r) => r.id) : ids)); clearMarked(); setVersion((v) => v + 1); }
   };
-  const markedCount = allMarked ? total : marked.size;
+  const markedCount = allMarked ? Math.max(0, total - unmarked.size) : marked.size;
+  useEffect(() => { if (allMarked && total > 0 && unmarked.size >= total) { setAllMarked(false); setUnmarked(new Set()); } }, [allMarked, unmarked, total]);
   const placeholder = `Search all ${fmt(market.total ?? 0)} agents in your market`;
   return (
     <>
@@ -369,8 +375,8 @@ function AgentsStep({ clientId, agents }: { clientId: string; agents: AgentEntry
           </div>
         ) : (
           <div className={k("sbulk idle")}>
-            <span className={k("bt")}><b className={k("num")}>{fmt(total)}</b>{" "}agents match ·{" "}<span className={k("sub")}>{allMarked ? `all ${fmt(total)} selected` : marked.size ? `${fmt(marked.size)} selected` : `${fmt(n)} added to My Agents`}</span>
-              {live && total > 0 && !allMarked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={() => setAllMarked(true)}>Select all {fmt(total)} that match</button></> : null}
+            <span className={k("bt")}><b className={k("num")}>{fmt(total)}</b>{" "}agents match ·{" "}<span className={k("sub")}>{allMarked ? (unmarked.size ? `${fmt(markedCount)} of ${fmt(total)} selected` : `all ${fmt(total)} selected`) : marked.size ? `${fmt(marked.size)} selected` : `${fmt(n)} added to My Agents`}</span>
+              {live && total > 0 && !allMarked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={markAll}>Select all {fmt(total)} that match</button></> : null}
               {live && (allMarked || marked.size > 0) ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={clearMarked}>Clear selection</button></> : null}
             </span>
             {live ? (
@@ -471,30 +477,36 @@ function DncStep({ clientId, dnc }: { clientId: string; dnc: DncEntry[] }) {
   // ---- Your DNC List / Add from your market: tick agents, or all that match. ----
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [allMarked, setAllMarked] = useState(false);
+  // Unticked after "Select all": left out, everyone else that matches stays selected (3 Dec, Gabriel; as Market).
+  const [unmarked, setUnmarked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   // Agents just added or taken off show so at once; the market's reload then confirms it.
   const [moved, setMoved] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => setMoved(new Map()), [market.rows]);
-  useEffect(() => { setAllMarked(false); setMarked(new Set()); }, [qMarket, f, tab]);
+  useEffect(() => { setAllMarked(false); setMarked(new Set()); setUnmarked(new Set()); }, [qMarket, f, tab]);
   const marketRows = market.rows.map((r) => ({ id: String(r.id), name: r.name, office: r.office ?? r.brokerage, city: r.officeCity, years: r.years ?? null, list: moved.get(String(r.id)) ?? r.list }));
   const marketTotal = market.total ?? 0;
   const onDnc = (r: { list: string }) => r.list === "DNC List";
   // On Your DNC List its agents are ticked to take off; on the market, only agents not on it yet, to add.
   const tickable = (r: { list: string }) => (tab === "list" ? onDnc(r) : !onDnc(r));
-  const isMarked = (r: { id: string; list: string }) => (tab === "market" && onDnc(r)) || (live && tickable(r) && (allMarked || marked.has(r.id)));
+  const marking = (id: string) => (allMarked ? !unmarked.has(id) : marked.has(id));
+  const isMarked = (r: { id: string; list: string }) => (tab === "market" && onDnc(r)) || (live && tickable(r) && marking(r.id));
   const pageIds = marketRows.filter(tickable).map((r) => r.id);
-  const pageAll = pageIds.length > 0 && pageIds.every((id) => allMarked || marked.has(id));
+  const pageAll = pageIds.length > 0 && pageIds.every(marking);
   const mark = (r: { id: string; list: string }) => {
     if (!tickable(r)) return;
-    if (allMarked) { setAllMarked(false); setMarked((cur) => withIds(withIds(cur, pageIds, true), [r.id], false)); return; }
+    // With "all that match": only this agent left out (or put back) — everyone else stays selected (3 Dec).
+    if (allMarked) { setUnmarked((cur) => withIds(cur, [r.id], !cur.has(r.id))); return; }
     setMarked((cur) => withIds(cur, [r.id], !cur.has(r.id)));
   };
   const markPage = () => {
-    if (allMarked) { setAllMarked(false); setMarked(new Set()); return; }
+    if (allMarked) { setUnmarked((cur) => withIds(cur, pageIds, pageAll)); return; }
     setMarked((cur) => withIds(cur, pageIds, !pageAll));
   };
-  const clearMarked = () => { setMarked(new Set()); setAllMarked(false); };
-  const markedCount = allMarked ? marketTotal : marked.size;
+  const clearMarked = () => { setMarked(new Set()); setAllMarked(false); setUnmarked(new Set()); };
+  const markAll = () => { setAllMarked(true); setUnmarked(new Set()); };
+  const markedCount = allMarked ? Math.max(0, marketTotal - unmarked.size) : marked.size;
+  useEffect(() => { if (allMarked && marketTotal > 0 && unmarked.size >= marketTotal) { setAllMarked(false); setUnmarked(new Set()); } }, [allMarked, unmarked, marketTotal]);
   const act = async () => {
     const ids = [...marked];
     const count = markedCount;
@@ -503,6 +515,7 @@ function DncStep({ clientId, dnc }: { clientId: string; dnc: DncEntry[] }) {
     // No limit (24 Nov, Sankalp: "By select all it should select all agents") — asked first, naming how many. Only
     // agents ticked one by one are sent by name, up to the save's limit (as Who we email); "Select all" sends the filters.
     if (!allMarked && ids.length > MAX_TICKED) { demo.say(`Tick up to ${fmt(MAX_TICKED)} at a time — or filter and use "Select all" for more.`, true); return; }
+    if (allMarked && unmarked.size > MAX_EXCEPT) { demo.say(`Untick up to ${fmt(MAX_EXCEPT)} after "Select all" — or narrow the search instead.`, true); return; }
     const who = count === 1 ? "this agent" : `${fmt(count)} agents`;
     // Asked first on a client's own portal: adding is for good, in every campaign; taking off undoes no stop already made.
     if (!demo.demo && !window.confirm(off
@@ -512,13 +525,14 @@ function DncStep({ clientId, dnc }: { clientId: string; dnc: DncEntry[] }) {
     if (qMarket) sp.set("q", qMarket);
     pickParams(sp, f);
     if (off) sp.set("onlist", "dnc");
+    const except = unmarked.size ? { except: [...unmarked] } : {};
     setBusy(true);
     const ok = await save(off
-      ? (allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "Not on a list", dncOnly: true } : { type: "market.move", ids, to: "Not on a list", dncOnly: true })
-      : (allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "DNC List" } : { type: "market.move", ids, to: "DNC List" }));
+      ? (allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "Not on a list", dncOnly: true, ...except } : { type: "market.move", ids, to: "Not on a list", dncOnly: true })
+      : (allMarked ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "DNC List", ...except } : { type: "market.move", ids, to: "DNC List" }));
     setBusy(false);
     if (ok) {
-      const shown = allMarked ? marketRows.filter(tickable).map((r) => r.id) : ids;
+      const shown = allMarked ? marketRows.filter(tickable).map((r) => r.id).filter((id) => !unmarked.has(id)) : ids;
       setMoved(new Map(shown.map((id) => [id, off ? "Not on a list" : "DNC List"])));
       clearMarked();
       setVersion((v) => v + 1);
@@ -579,8 +593,8 @@ function DncStep({ clientId, dnc }: { clientId: string; dnc: DncEntry[] }) {
         {onMarket ? (
           <>
             <div className={k("sbulk idle")}>
-              <span className={k("bt")}><b className={k("num")}>{market.total === null ? "…" : fmt(marketTotal)}</b>{" "}{tab === "list" ? "agents on your DNC List match" : "agents match"} ·{" "}<span className={k("sub")}>{allMarked ? `all ${fmt(marketTotal)} selected` : marked.size ? `${fmt(marked.size)} selected` : tab === "list" ? `${fmt(dnc.length)} entries in all` : `${fmt(people.length)} on your DNC List`}</span>
-                {live && marketTotal > 0 && !allMarked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={() => setAllMarked(true)}>Select all {fmt(marketTotal)} that match</button></> : null}
+              <span className={k("bt")}><b className={k("num")}>{market.total === null ? "…" : fmt(marketTotal)}</b>{" "}{tab === "list" ? "agents on your DNC List match" : "agents match"} ·{" "}<span className={k("sub")}>{allMarked ? (unmarked.size ? `${fmt(markedCount)} of ${fmt(marketTotal)} selected` : `all ${fmt(marketTotal)} selected`) : marked.size ? `${fmt(marked.size)} selected` : tab === "list" ? `${fmt(dnc.length)} entries in all` : `${fmt(people.length)} on your DNC List`}</span>
+                {live && marketTotal > 0 && !allMarked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={markAll}>Select all {fmt(marketTotal)} that match</button></> : null}
                 {live && (allMarked || marked.size > 0) ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={clearMarked}>Clear selection</button></> : null}
               </span>
               {live ? (
@@ -686,6 +700,9 @@ function TargetStep({ clientId }: { clientId: string }) {
   const { live, save, say } = useDemo();
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [allPicked, setAllPicked] = useState(false);
+  // Unticked after "Select all": left out, everyone else that matches stays selected (3 Dec, as Market).
+  const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
+  const selectAll = () => { setAllPicked(true); setLeft(new Set()); };
   const [adding, setAdding] = useState(false);
   const [version, setVersion] = useState(0);
   const [tab, setTab] = useState<"market" | "prospects">("market");
@@ -701,20 +718,22 @@ function TargetStep({ clientId }: { clientId: string }) {
   const filtered = useMarket(clientId, "market", page, q, f, tab === "market", version);
   useEffect(() => setPage(1), [tab, q, f]);
   // "All that match" meant the agents matching the search then; ticked ones stay ticked through a new search (as Market).
-  useEffect(() => setAllPicked(false), [q, f]);
+  useEffect(() => { setAllPicked(false); setLeft(new Set()); }, [q, f]);
   const rowIds = filtered.rows.map((r) => String(r.id));
-  const isPicked = (id: string) => allPicked || picked.has(id);
+  const isPicked = (id: string) => (allPicked ? !left.has(id) : picked.has(id));
   const pageAll = rowIds.length > 0 && rowIds.every(isPicked);
   const pickRows = (ids: string[], on: boolean) => {
-    if (allPicked) { setAllPicked(false); setPicked((cur) => withIds(withIds(cur, rowIds, true), ids, on)); return; }
+    if (allPicked) { setLeft((cur) => withIds(cur, ids, !on)); return; }
     setPicked((cur) => withIds(cur, ids, on));
   };
-  const selected = allPicked ? (filtered.total ?? 0) : picked.size;
+  const selected = allPicked ? Math.max(0, (filtered.total ?? 0) - left.size) : picked.size;
+  useEffect(() => { if (allPicked && (filtered.total ?? 0) > 0 && left.size >= (filtered.total ?? 0)) { setAllPicked(false); setLeft(new Set()); } }, [allPicked, left, filtered.total]);
   const addToProspects = async () => {
     if (!live || adding || !selected) return;
     // No limit on how many (Sankalp, 24 Nov: "By select all it should select all agents") — asked first, naming how many.
     // Ticked one by one: a thousand at a time (more go as "Select all", which sends the filters, not the names).
     if (!allPicked && picked.size > MAX_TICKED) { say(`Tick up to ${MAX_TICKED.toLocaleString("en-US")} at a time — or filter and use "Select all" for more.`, true); return; }
+    if (allPicked && left.size > MAX_EXCEPT) { say(`Untick up to ${MAX_EXCEPT.toLocaleString("en-US")} after "Select all" — or narrow the search instead.`, true); return; }
     const who = selected === 1 ? "this agent" : `${selected.toLocaleString("en-US")} agents`;
     if (!window.confirm(`Add ${who} to your Prospects — the agents we email? Anyone on My Agents, your DNC List or your pipeline is left out.`)) return;
     const sp = new URLSearchParams();
@@ -722,12 +741,13 @@ function TargetStep({ clientId }: { clientId: string }) {
     pickParams(sp, f);
     setAdding(true);
     const ok = await save(allPicked
-      ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "Prospects", setup: true }
+      ? { type: "market.moveAll", list: "market", query: sp.toString(), to: "Prospects", setup: true, ...(left.size ? { except: [...left] } : {}) }
       : { type: "market.move", ids: [...picked], to: "Prospects", setup: true });
     setAdding(false);
     if (ok) {
       setPicked(new Set());
       setAllPicked(false);
+      setLeft(new Set());
       setVersion((n) => n + 1);
     }
   };
@@ -771,7 +791,7 @@ function TargetStep({ clientId }: { clientId: string }) {
                 <span className={k("bt")}><b className={k("num")}>{all.total === null ? "…" : fmt(marketTotal)}</b>{" "}active agents in your market ·{" "}<span className={k("sub")}>filter to look through it</span></span>
               ) : counted ? (
                 <span className={k("bt")}><b className={k("num")}>{fmt(filtered.total ?? 0)}</b>{" "}agents match these filters ·{" "}<span className={k("sub")}>of {all.total === null ? "…" : fmt(marketTotal)} active in your market</span>
-                  {live && (filtered.total ?? 0) > 0 && !allPicked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={() => setAllPicked(true)}>Select all {fmt(filtered.total ?? 0)}</button></> : null}
+                  {live && (filtered.total ?? 0) > 0 && !allPicked ? <>{" "}·{" "}<button type="button" className="cpv-link" onClick={selectAll}>Select all {fmt(filtered.total ?? 0)}</button></> : null}
                 </span>
               ) : (
                 // Never "0 agents match" while the count is on its way (28 Oct: a slow first answer showed 0).
@@ -780,13 +800,13 @@ function TargetStep({ clientId }: { clientId: string }) {
             </div>
             {tab === "market" && live && selected > 0 ? (
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 14px", background: "#f5f7fc", borderTop: "1px solid #e4e9f5", borderBottom: "1px solid #e4e9f5" }} data-testid="setup-picks">
-                <span style={{ fontWeight: 600 }}>{allPicked ? `All ${fmt(selected)} selected` : `${fmt(selected)} selected`}</span>
-                {!allPicked && pageAll && (filtered.total ?? 0) > rowIds.length ? <button type="button" className="cpv-link" onClick={() => setAllPicked(true)}>Select all {fmt(filtered.total ?? 0)} that match</button> : null}
+                <span style={{ fontWeight: 600 }}>{allPicked ? (left.size ? `${fmt(selected)} of ${fmt(filtered.total ?? 0)} selected` : `All ${fmt(selected)} selected`) : `${fmt(selected)} selected`}</span>
+                {!allPicked && pageAll && (filtered.total ?? 0) > rowIds.length ? <button type="button" className="cpv-link" onClick={selectAll}>Select all {fmt(filtered.total ?? 0)} that match</button> : null}
                 <span style={{ width: 1, height: 18, background: "#d9e1f2", margin: "0 4px" }} />
                 <button className={k("btn sm pri")} type="button" disabled={adding} onClick={() => void addToProspects()}><Icon name="plus" size={13} />{adding ? "Adding…" : "Add to Prospects"}</button>
                 {!allPicked && picked.size > MAX_TICKED ?<span style={{ fontSize: 12, color: "#b42318" }}>Tick up to {fmt(MAX_TICKED)} at a time — or use Select all.</span> : null}
                 <span style={{ flexGrow: 1 }} />
-                <button type="button" className={k("dd")} style={{ height: 30, fontSize: 12, color: "#555a64" }} onClick={() => { setPicked(new Set()); setAllPicked(false); }}><Icon name="x" size={13} />Clear selection</button>
+                <button type="button" className={k("dd")} style={{ height: 30, fontSize: 12, color: "#555a64" }} onClick={() => { setPicked(new Set()); setAllPicked(false); setLeft(new Set()); }}><Icon name="x" size={13} />Clear selection</button>
               </div>
             ) : null}
             <table className={k("tb")}>

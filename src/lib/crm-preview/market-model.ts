@@ -83,6 +83,9 @@ export function resolveMls(codes: readonly string[] | null | undefined, rows: re
 
 export type MarketList = "market" | "prospects";
 
+/** At most this many agents unticked from one "Select all" (each by hand; 3 Dec) — the page and the save both hold to it. */
+export const MAX_EXCEPT = 5000;
+
 /** The title every client's market holds (see the top of this file). */
 export const MARKET_TITLE = "Salesperson";
 

@@ -13,7 +13,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { PipelineEntry } from "@/lib/tools/master-inbox/portals/stages-shared";
 import { abbrevUsd, initials } from "@/lib/crm-preview/model";
-import { FIRST_DIR, interestedReport, LIST_PILL, marketTitles, marketWho, MAX_PICKS, MAX_PLACES, maxPage, PAGE_SIZE, PLACE_KINDS, PRICE_PRESETS, UNIT_PRESETS, VOLUME_PRESETS, YEAR_PRESETS, type GroupRow, type ListName, type PlaceKind, type Range, type ReportGroup, type SortKey } from "@/lib/crm-preview/market-model";
+import { FIRST_DIR, interestedReport, LIST_PILL, marketTitles, marketWho, MAX_EXCEPT, MAX_PICKS, MAX_PLACES, maxPage, PAGE_SIZE, PLACE_KINDS, PRICE_PRESETS, UNIT_PRESETS, VOLUME_PRESETS, YEAR_PRESETS, type GroupRow, type ListName, type PlaceKind, type Range, type ReportGroup, type SortKey } from "@/lib/crm-preview/market-model";
 
 import { useRangeSelect } from "@/components/screens/analytics/use-range-select";
 import { Icon } from "./icons";
@@ -500,6 +500,13 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
   // Ticked rows, or every agent that matches (Prospects: "bulk selection"); moving anyone is inert. An open row menu (Market-Row).
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [allPicked, setAllPicked] = useState(false);
+  /*
+   * The agents unticked after "Select all" (3 Dec, Gabriel: "clicking on an individual agent to deselect them clears
+   * the entire selection … keep the remaining agents selected and only deselect that specific agent"): everyone that
+   * matches stays selected but these, and a move sends them as `except`.
+   */
+  const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
+  const selectAll = () => { setAllPicked(true); setLeft(new Set()); };
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   // Moves agents between the lists where this viewer may change the portal (demo-save.ts `live`; the Demo: demo-market.ts).
   const { live, demo, staff, save, say } = useDemo();
@@ -576,8 +583,9 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
     // Ticked one by one: sent by name, up to the save's limit (demo-market.ts MAX_MOVE); "Select all" sends the filters.
     const cap = 1000;
     if (!one && !allPicked && picked.size > cap) { say(`Tick up to ${cap.toLocaleString("en-US")} at a time — or filter and use "Select all" for more.`, true); return; }
+    if (!one && allPicked && left.size > MAX_EXCEPT) { say(`Untick up to ${MAX_EXCEPT.toLocaleString("en-US")} after "Select all" — or narrow the search instead.`, true); return; }
     if (!demo) {
-      const n = one ? 1 : allPicked ? (state.data?.total ?? 0) : picked.size;
+      const n = one ? 1 : allPicked ? Math.max(0, (state.data?.total ?? 0) - left.size) : picked.size;
       const who = n === 1 ? "this agent" : `${n.toLocaleString("en-US")} agents`;
       const ask = to === "DNC List" ? `Add ${who} to your DNC List? We'll stop emailing them in every campaign. This can't be undone.`
         : to === "My Agents" ? `Add ${who} to My Agents? We'll never email them in any campaign. This can't be undone.`
@@ -589,7 +597,7 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
     if (q) sp.set("q", q);
     pickParams(sp, f);
     setMoving(true);
-    const ok = await save(one ? { type: "market.move", ids: [one], to } : allPicked ? { type: "market.moveAll", list, query: sp.toString(), to } : { type: "market.move", ids: [...picked], to });
+    const ok = await save(one ? { type: "market.move", ids: [one], to } : allPicked ? { type: "market.moveAll", list, query: sp.toString(), to, ...(left.size ? { except: [...left] } : {}) } : { type: "market.move", ids: [...picked], to });
     setMoving(false);
     if (ok) {
       // Shown at once; the reload (from the agent database, a few seconds) then confirms it. Not to a real client's
@@ -598,6 +606,7 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
       if (moved) setState((st) => (st.data ? { ...st, data: { ...st.data, rows: st.data.rows.map((r) => (moved.includes(String(r.id)) ? { ...r, list: to, pill: LIST_PILL[to] } : r)) } } : st));
       setPicked(new Set());
       setAllPicked(false);
+      setLeft(new Set());
       setRowMenu(null);
       setReload((n) => n + 1);
     }
@@ -617,7 +626,7 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
    * something new, the already selected agents gets unselected"), so a list can be gathered across searches. Only
    * "Select all that match" ends there: it meant the agents matching the search before.
    */
-  useEffect(() => { setAllPicked(false); }, [q, fKey]);
+  useEffect(() => { setAllPicked(false); setLeft(new Set()); }, [q, fKey]);
 
   const onSort = (by: SortKey) => { setSort((cur) => (cur.key === by ? { key: by, dir: cur.dir === "asc" ? "desc" : "asc" } : { key: by, dir: FIRST_DIR[by] })); setPage(1); };
   const any = anyPicks(f);
@@ -629,11 +638,11 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
   const to = Math.min(shownPage * 50, total);
   const title = list === "market" ? "Market" : "Prospects";
   const rowIds = (data?.rows ?? []).map((r) => String(r.id));
-  const isPicked = (id: string) => allPicked || picked.has(id);
+  const isPicked = (id: string) => (allPicked ? !left.has(id) : picked.has(id));
   const pageAll = rowIds.length > 0 && rowIds.every(isPicked);
   const pickRows = (ids: string[], on: boolean) => {
-    // Unticking one of "all that match" leaves the rest of this page ticked — and the agents ticked in earlier searches.
-    if (allPicked) { setAllPicked(false); setPicked((cur) => withIds(withIds(cur, rowIds, true), ids, on)); return; }
+    // Unticking one of "all that match" leaves out only that agent; everyone else that matches stays selected (3 Dec).
+    if (allPicked) { setLeft((cur) => withIds(cur, ids, !on)); return; }
     setPicked((cur) => withIds(cur, ids, on));
   };
   /*
@@ -643,19 +652,21 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
    * a run leaves this page's others ticked, as one tick does (pickRows).
    */
   const tableRef = useRef<HTMLTableElement | null>(null);
-  const shownPicked = useMemo(() => (allPicked ? new Set([...picked, ...rowIds]) : new Set(picked)), [allPicked, picked, rowIds.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownPicked = useMemo(() => (allPicked ? new Set(rowIds.filter((id) => !left.has(id))) : new Set(picked)), [allPicked, picked, left, rowIds.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
   const same = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
   // The selection as a drag found it: Escape puts back exactly that, "all that match" included (the hook only knows ticks).
-  const beforeDrag = useRef<{ allPicked: boolean; picked: ReadonlySet<string>; shown: ReadonlySet<string> } | null>(null);
+  const beforeDrag = useRef<{ allPicked: boolean; picked: ReadonlySet<string>; left: ReadonlySet<string>; shown: ReadonlySet<string> } | null>(null);
   const range = useRangeSelect(rowIds, shownPicked, (next) => {
     const before = beforeDrag.current;
-    if (before && same(next, before.shown)) { setAllPicked(before.allPicked); setPicked(before.picked); return; }
+    if (before && same(next, before.shown)) { setAllPicked(before.allPicked); setPicked(before.picked); setLeft(before.left); return; }
     if (same(next, shownPicked)) return;
+    // With "all that match": this page's rows the run left unticked are left out, the rest stay selected (3 Dec).
+    if (allPicked) { setLeft((cur) => withIds(withIds(cur, rowIds.filter((id) => next.has(id)), false), rowIds.filter((id) => !next.has(id)), true)); return; }
     setAllPicked(false);
     setPicked(next);
   }, tableRef);
   useEffect(() => {
-    beforeDrag.current = range.dragging ? { allPicked, picked, shown: shownPicked } : null;
+    beforeDrag.current = range.dragging ? { allPicked, picked, left, shown: shownPicked } : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.dragging]);
   /*
@@ -668,7 +679,9 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
     const t = setTimeout(() => setReload((r) => r + 1), 20_000);
     return () => clearTimeout(t);
   }, [sort.key, data, range.dragging]);
-  const selected = allPicked ? total : picked.size;
+  const selected = allPicked ? Math.max(0, total - left.size) : picked.size;
+  // Every matching agent unticked one by one: nothing is selected any more.
+  useEffect(() => { if (allPicked && total > 0 && left.size >= total) { setAllPicked(false); setLeft(new Set()); } }, [allPicked, left, total]);
   const clearAll = () => { setSearch(""); setQ(""); setF(NO_PICKS); setPage(1); };
 
   const filters = <MarketFilters clientId={clientId} list={list} value={f} onChange={(update) => { setF(update); setPage(1); }} />;
@@ -758,7 +771,7 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
                 {data ? (
                   <>
                     <span className={k("num")}>{total.toLocaleString("en-US")}</span> agents · <span className={k("num")}>{abbrevUsd(data.salesVolume)}</span> sales volume ·{" "}
-                    <button type="button" className="cpv-link" onClick={() => setAllPicked(true)} disabled={total === 0}>
+                    <button type="button" className="cpv-link" onClick={selectAll} disabled={total === 0}>
                       Select all {total.toLocaleString("en-US")}
                     </button>
                   </>
@@ -767,8 +780,8 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
             </div>
             {selected > 0 ? (
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 14px", background: "#f5f7fc", borderTop: "1px solid #e4e9f5", borderBottom: "1px solid #e4e9f5" }}>
-                <span style={{ fontWeight: 600 }}>{allPicked ? `All ${selected.toLocaleString("en-US")} selected` : `${selected.toLocaleString("en-US")} selected`}</span>
-                {!allPicked && pageAll && total > rowIds.length ? <button type="button" className="cpv-link" onClick={() => setAllPicked(true)}>Select all {total.toLocaleString("en-US")} that match</button> : null}
+                <span style={{ fontWeight: 600 }}>{allPicked ? (left.size ? `${selected.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} selected` : `All ${selected.toLocaleString("en-US")} selected`) : `${selected.toLocaleString("en-US")} selected`}</span>
+                {!allPicked && pageAll && total > rowIds.length ? <button type="button" className="cpv-link" onClick={selectAll}>Select all {total.toLocaleString("en-US")} that match</button> : null}
                 <span style={{ width: 1, height: 18, background: "#d9e1f2", margin: "0 4px" }} />
                 <span style={{ fontSize: 12, color: "#555a64" }}>Move to</span>
                 {/* Not on Prospects itself: they are there already (24 Oct, the user). A real client's too, since 31 Oct — listed, never added to a campaign. */}
@@ -778,7 +791,7 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
                 <button className={k("btn sm")} type="button" disabled={moving} {...lock(live)} onClick={live ? () => void moveAgents("Not on a list") : undefined}><Icon name="x" size={13} />Remove from all lists</button>
                 {moving ? <span style={{ fontSize: 12, color: "#555a64" }} role="status">Moving…</span> : null}
                 <span style={{ flexGrow: 1 }} />
-                <button type="button" className={k("dd")} style={{ height: 30, fontSize: 12, color: "#555a64" }} onClick={() => { setPicked(new Set()); setAllPicked(false); }}><Icon name="x" size={13} />Clear selection</button>
+                <button type="button" className={k("dd")} style={{ height: 30, fontSize: 12, color: "#555a64" }} onClick={() => { setPicked(new Set()); setAllPicked(false); setLeft(new Set()); }}><Icon name="x" size={13} />Clear selection</button>
               </div>
             ) : (
               <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 14px", borderTop: "1px solid #ebedf0", fontSize: 12, color: "#555a64" }}>

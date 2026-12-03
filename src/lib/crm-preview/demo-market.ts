@@ -7,7 +7,7 @@ import { getCorofySupabase } from "@/lib/tools/corofy/supabase";
 
 import { newestFirst, parts, pooled, readAllPages } from "./bulk-read";
 import type { Db, Res } from "./demo";
-import { personKey, type ListName, type MarketQuery, type PlaceKind } from "./market-model";
+import { MAX_EXCEPT, personKey, type ListName, type MarketQuery, type PlaceKind } from "./market-model";
 
 /*
  * Market's "Move to" on the Demo Portal (23 Oct — the client: Market's buttons
@@ -37,13 +37,21 @@ export type MoveTarget = (typeof MOVE_TARGETS)[number];
 /** At most this many agents in one move — "Select all that match" past it asks for narrower filters. */
 export const MAX_MOVE = 1000;
 
+/** The agents a "Select all" found, less the ones unticked after it. */
+export function withoutExcept(ids: readonly string[], except: readonly string[] | undefined): string[] {
+  if (!except?.length) return [...ids];
+  const out = new Set(except);
+  return ids.filter((id) => !out.has(id));
+}
+
 const agentId = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
 export const marketAction = z.discriminatedUnion("type", [
   // `setup`: the Setup wizard's "Who we email" — its picks go to Prospects with the setup's own limit (portal-save.ts).
   // `dncOnly` (with "Not on a list"): off the DNC List only — Setup › Your DNC List's Remove; My Agents and Prospects untouched.
   z.object({ type: z.literal("market.move"), ids: z.array(agentId).min(1).max(MAX_MOVE), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional() }),
-  // Every agent matching the page's filters (the query string the page sends for its list).
-  z.object({ type: z.literal("market.moveAll"), list: z.enum(["market", "prospects"]), query: z.string().max(4000), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional() }),
+  // Every agent matching the page's filters (the query string the page sends for its list) — less `except`, the agents
+  // unticked after "Select all" (3 Dec, Gabriel: "keep the remaining agents selected and only deselect that agent").
+  z.object({ type: z.literal("market.moveAll"), list: z.enum(["market", "prospects"]), query: z.string().max(4000), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional(), except: z.array(agentId).max(MAX_EXCEPT).optional() }),
 ]);
 export type MarketAction = z.infer<typeof marketAction>;
 
