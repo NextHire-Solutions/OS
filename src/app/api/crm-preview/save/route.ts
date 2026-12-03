@@ -96,5 +96,6 @@ async function runDemoMarketMove(a: MarketAction, who: string): Promise<DemoResu
     ids = withoutExcept(found.ids, a.except);
     if (!ids.length) return { ok: false, status: 404, error: "Every matching agent was unticked." };
   }
-  return moveAgents(createAdminSupabase(), ids, a.to, who, { onlyUnlisted: a.onlyUnlisted, dncOnly: a.to === "Not on a list" && !!a.dncOnly });
+  // Market's own moves (`keepListed`, 3 Dec): My Agents, DNC and pipeline agents stay put, as on a real portal.
+  return moveAgents(createAdminSupabase(), ids, a.to, who, { onlyUnlisted: a.onlyUnlisted || a.keepListed, dncOnly: a.to === "Not on a list" && !!a.dncOnly });
 }

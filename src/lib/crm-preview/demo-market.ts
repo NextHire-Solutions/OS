@@ -48,10 +48,13 @@ const agentId = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
 export const marketAction = z.discriminatedUnion("type", [
   // `setup`: the Setup wizard's "Who we email" — its picks go to Prospects with the setup's own limit (portal-save.ts).
   // `dncOnly` (with "Not on a list"): off the DNC List only — Setup › Your DNC List's Remove; My Agents and Prospects untouched.
-  z.object({ type: z.literal("market.move"), ids: z.array(agentId).min(1).max(MAX_MOVE), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional() }),
+  // `keepListed`: Market's and Prospects' own moves (3 Dec, Gabriel: "prevent agents already in My Agents, DNC, or the
+  // Pipeline from having their status removed directly from the Market section"). Anyone on those lists stays exactly
+  // where they are; they change only on My Agents, the DNC List or the Pipeline.
+  z.object({ type: z.literal("market.move"), ids: z.array(agentId).min(1).max(MAX_MOVE), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), keepListed: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional() }),
   // Every agent matching the page's filters (the query string the page sends for its list) — less `except`, the agents
   // unticked after "Select all" (3 Dec, Gabriel: "keep the remaining agents selected and only deselect that agent").
-  z.object({ type: z.literal("market.moveAll"), list: z.enum(["market", "prospects"]), query: z.string().max(4000), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional(), except: z.array(agentId).max(MAX_EXCEPT).optional() }),
+  z.object({ type: z.literal("market.moveAll"), list: z.enum(["market", "prospects"]), query: z.string().max(4000), to: z.enum(MOVE_TARGETS), onlyUnlisted: z.boolean().optional(), keepListed: z.boolean().optional(), setup: z.boolean().optional(), dncOnly: z.boolean().optional(), except: z.array(agentId).max(MAX_EXCEPT).optional() }),
 ]);
 export type MarketAction = z.infer<typeof marketAction>;
 

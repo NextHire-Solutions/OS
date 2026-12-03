@@ -105,7 +105,7 @@ test("after Select all, unticking an agent leaves out only that agent — Market
   const market = read("../../components/crm-preview/market.tsx");
   const setup = read("../../components/crm-preview/setup.tsx");
   assert.match(market, /if \(allPicked\) \{ setLeft\(\(cur\) => withIds\(cur, ids, !on\)\); return; \}/, "Market: the agent is left out, all stays");
-  assert.match(market, /type: "market\.moveAll", list, query: sp\.toString\(\), to, \.\.\.\(left\.size \? \{ except: \[\.\.\.left\] \} : \{\}\)/, "Market: sent as except");
+  assert.match(market, /type: "market\.moveAll", list, query: sp\.toString\(\), to, keepListed: true, \.\.\.\(left\.size \? \{ except: \[\.\.\.left\] \} : \{\}\)/, "Market: sent as except");
   assert.match(market, /const selected = allPicked \? Math\.max\(0, total - left\.size\) : picked\.size;/, "Market: the count says so");
   assert.doesNotMatch(market, /setAllPicked\(false\); setPicked\(\(cur\) => withIds\(withIds\(cur, rowIds, true\)/, "Market: never dropped to this page's rows");
   assert.match(setup, /if \(allMarked\) \{ setUnmarked\(\(cur\) => withIds\(cur, \[r\.id\], !cur\.has\(r\.id\)\)\); return; \}/, "Setup's My Agents and DNC steps: the agent is left out");
@@ -113,4 +113,24 @@ test("after Select all, unticking an agent leaves out only that agent — Market
   assert.match(setup, /if \(allPicked\) \{ setLeft\(\(cur\) => withIds\(cur, ids, !on\)\); return; \}/, "Who we email: the same");
   assert.equal((setup.match(/except: \[\.\.\.(unmarked|left)\]/g) ?? []).length, 3, "every Setup Select all sends its unticked agents");
   assert.doesNotMatch(setup, /setAllMarked\(false\); setMarked\(\(cur\) => withIds\(withIds\(cur/, "never dropped to this page's rows");
+});
+
+/*
+ * Market protection (3 Dec, Gabriel: "prevent agents already in My Agents, DNC, or the Pipeline from having their status
+ * removed directly from the Market section"): every move from Market and Prospects asks the server to leave them where
+ * they are (portal-save.test.ts proves it does), and their row's list is shown locked, with no menu. The Setup wizard's
+ * My Agents and DNC steps are those lists' own pages and do not send it.
+ */
+test("Market protection: every Market and Prospects move keeps listed agents where they are; their row's list is locked", () => {
+  const market = read("../../components/crm-preview/market.tsx");
+  const setup = read("../../components/crm-preview/setup.tsx");
+  const moves = market.match(/type: "market\.move(All)?"[^}]*\}/g) ?? [];
+  assert.equal(moves.length, 3, "one agent, the ticked agents, Select all");
+  for (const m of moves) assert.match(m, /keepListed: true/, m);
+  assert.match(market, /"My Agents": "On My Agents\. Change it on the My Agents page\."/);
+  assert.match(market, /"DNC List": "On your DNC List\. Change it on the DNC List page\."/);
+  assert.match(market, /"In your pipeline": "In your pipeline\. Change it on the Pipeline page\."/);
+  assert.match(market, /\{OWN_PAGE\[r\.list\] \? \(\s*<span className=\{k\("lsel"\)\} data-own-list=""/, "a listed agent's row: the list shown, no menu");
+  assert.match(market, /moved\.includes\(String\(r\.id\)\) && !OWN_PAGE\[r\.list\]/, "never shown as moved before the reload");
+  assert.doesNotMatch(setup, /keepListed/, "Setup's own steps change those lists as before");
 });

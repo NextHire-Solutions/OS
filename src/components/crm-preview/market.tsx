@@ -85,6 +85,16 @@ export function Chip<T extends string | number>({
 
 /* The lists a row can be moved to, in the design's order (Market-Row). */
 const MOVE_LISTS: readonly ListName[] = ["Not on a list", "Prospects", "My Agents", "DNC List"];
+/*
+ * Agents on My Agents, the DNC List or the pipeline are changed only on those pages (3 Dec, Gabriel: "their status
+ * should only be changed from their respective sections to avoid accidental changes"): here their list shows, locked,
+ * and every move sends `keepListed` so the server leaves them where they are (portal-save.ts moveAgents).
+ */
+const OWN_PAGE: Partial<Record<string, string>> = {
+  "My Agents": "On My Agents. Change it on the My Agents page.",
+  "DNC List": "On your DNC List. Change it on the DNC List page.",
+  "In your pipeline": "In your pipeline. Change it on the Pipeline page.",
+};
 
 /* ---------------------------------------------------------------------------
  * The filters, the Database app's way (21 Oct, Eddy: "Could we provide the
@@ -590,20 +600,21 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
       const ask = to === "DNC List" ? `Add ${who} to your DNC List? We'll stop emailing them in every campaign. This can't be undone.`
         : to === "My Agents" ? `Add ${who} to My Agents? We'll never email them in any campaign. This can't be undone.`
         : to === "Prospects" ? `Add ${who} to your Prospects — the agents we email? Anyone on My Agents, your DNC List or your pipeline stays there.`
-        : `Take ${who} off My Agents, your DNC List and your Prospects? Anyone taken off your Prospects stops being emailed.`;
-      if (!window.confirm(ask)) return;
+        : `Take ${who} off your Prospects? They stop being emailed.`;
+      if (!window.confirm(to === "Prospects" || one ? ask : `${ask} Anyone on My Agents, your DNC List or your pipeline stays where they are.`)) return;
     }
     const sp = new URLSearchParams({ sort: sort.key, dir: sort.dir });
     if (q) sp.set("q", q);
     pickParams(sp, f);
     setMoving(true);
-    const ok = await save(one ? { type: "market.move", ids: [one], to } : allPicked ? { type: "market.moveAll", list, query: sp.toString(), to, ...(left.size ? { except: [...left] } : {}) } : { type: "market.move", ids: [...picked], to });
+    const ok = await save(one ? { type: "market.move", ids: [one], to, keepListed: true } : allPicked ? { type: "market.moveAll", list, query: sp.toString(), to, keepListed: true, ...(left.size ? { except: [...left] } : {}) } : { type: "market.move", ids: [...picked], to, keepListed: true });
     setMoving(false);
     if (ok) {
       // Shown at once; the reload (from the agent database, a few seconds) then confirms it. Not to a real client's
       // Prospects: anyone on another list stays there, so only the reload knows who moved.
       const moved = allPicked || (to === "Prospects" && !demo) ? null : one ? [one] : [...picked];
-      if (moved) setState((st) => (st.data ? { ...st, data: { ...st.data, rows: st.data.rows.map((r) => (moved.includes(String(r.id)) ? { ...r, list: to, pill: LIST_PILL[to] } : r)) } } : st));
+      // Never an agent on My Agents, the DNC List or the pipeline: those stayed where they are.
+      if (moved) setState((st) => (st.data ? { ...st, data: { ...st.data, rows: st.data.rows.map((r) => (moved.includes(String(r.id)) && !OWN_PAGE[r.list] ? { ...r, list: to, pill: LIST_PILL[to] } : r)) } } : st));
       setPicked(new Set());
       setAllPicked(false);
       setLeft(new Set());
@@ -843,6 +854,13 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
                         <td className={k("r")}>{r.units ?? "–"}</td>
                         <td className={k("r")} data-avg-price="">{r.avgPrice !== null && r.avgPrice !== undefined ? abbrevUsd(r.avgPrice) : "–"}</td>
                         <td style={{ position: "relative" }} data-rowmenu="">
+                          {OWN_PAGE[r.list] ? (
+                            <span className={k("lsel")} data-own-list="" title={OWN_PAGE[r.list]} aria-label={`${r.name}: ${OWN_PAGE[r.list]}`} style={{ cursor: "default", borderColor: "transparent", background: "transparent" }}>
+                              <span className={k(`pill ${r.pill}`)}>{r.list}</span>
+                              <Icon name="shield" size={12} />
+                            </span>
+                          ) : (
+                          <>
                           <button type="button" className={k("lsel")} aria-label={`Change list for ${r.name}`} aria-haspopup="menu" aria-expanded={rowMenu === String(r.id)} onClick={() => setRowMenu((m) => (m === String(r.id) ? null : String(r.id)))}>
                             <span className={k(`pill ${r.pill}`)}>{r.list}</span>
                             <Icon name="chevDown" size={12} />
@@ -867,6 +885,8 @@ export function MarketScreen({ clientId, list, onContext, onOpenMarket }: { clie
                               ))}
                             </div>
                           ) : null}
+                          </>
+                          )}
                         </td>
                       </tr>
                     ))
